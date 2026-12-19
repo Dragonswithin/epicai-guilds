@@ -1,0 +1,68 @@
+# EpicAI Guilds message configuration.
+#
+# Editing standard for this project:
+# - Keep every configurable message self documenting. Add a comment when adding a key.
+# - Values support MiniMessage formatting, for example <green>, <yellow>, <red>, and <white>.
+# - Placeholder names are literal and must keep their percent signs.
+# - Reload edited messages with /epicaiguilds reload. That command is OP/admin only.
+
+# A version bump backs up and replaces an older file. Additive message keys
+# use the bundled defaults until customized, keeping existing files in place.
+messages-version: 5
+
+# Prefix prepended by MessageService when plugin messages are sent.
+prefix: "<gold>[Guilds]</gold> "
+
+# Generic command and validation failures.
+no-permission: "<red>You do not have permission to do that.</red>"
+player-only: "<red>Only players can use that command.</red>"
+unknown-guild: "<red>Unknown guild.</red>"
+unknown-kit: "<red>Unknown kit.</red>"
+no-guild: "<yellow>You are not in a guild yet. Find a guild leader to join one.</yellow>"
+
+# Administrative command feedback. /epicaiguilds requires OP or epicaiguilds.admin.
+reload: "<green>EpicAI Guilds reloaded.</green>"
+# Placeholders: %guild% is the guild ID used in the command, %id% is the spawned leader record ID.
+leader-spawned: "<green>Spawned %guild% leader #%id%.</green>"
+# Sent after an actual prior owner was retired and the new binding was saved.
+leader-replaced: "<yellow>Warning: replaced %guild% guildmaster #%old% with #%id%.</yellow>"
+# Placeholder: %id% is the removed leader record ID.
+leader-removed: "<green>Removed leader #%id%.</green>"
+leader-not-found: "<red>No leader with that id was found.</red>"
+# Placeholders: %material_rows% and %potion_rows% are deleted stock row counts; %total_rows% is their sum.
+shop-stock-cleared: "<green>Cleared all guild shop stock.</green> <gray>Removed %material_rows% material row(s) and %potion_rows% potion row(s), %total_rows% total.</gray>"
+
+# Guild membership messages.
+# Placeholder: %guild% is the player-facing guild organization name, without the word Guild.
+join-success: "<green>You joined the %guild% Guild.</green>"
+# Placeholder: %guild% is the new player-facing guild organization name, without the word Guild.
+switch-success: "<green>You changed to the %guild% Guild. Previous guild progress has been reset.</green>"
+# Placeholder: %guild% is the player-facing guild organization name, without the word Guild.
+leave-success: "<yellow>You left the %guild% Guild. Visit a guildmaster to join another guild.</yellow>"
+
+# Guild Assignment lifecycle messages. The current assignment list is shown in chat after
+# assignment-issued and assignment-expired.
+assignment-issued: "<green>Your new 24-hour guild assignments are ready.</green>"
+assignment-expired: "<yellow>Your old assignments expired and were replaced.</yellow>"
+# Placeholders: %count% is completed assignment count, %xp% is total awarded Guild XP,
+# %task_xp% is base Guild XP, %completion_bonus% is daily completion bonus Guild XP,
+# %streak_bonus% is streak bonus Guild XP, and %streak_days%/%streak_max% is the full-set streak.
+assignment-turnin: "<green>Turned in %count% completed assignment(s) for %xp% Guild XP.</green> <gray>(%task_xp% task + %completion_bonus% completion + %streak_bonus% streak, streak %streak_days%/%streak_max%)</gray>"
+assignment-none-complete: "<yellow>You do not have completed assignments to turn in.</yellow>"
+# Placeholder: %state% is enabled or hidden.
+task-scoreboard-toggle: "<green>Assignment Sidebar is now %state%.</green>"
+
+# Kit claim failure messages. Successful Kit claims use sound and particle feedback.
+kit-locked: "<red>Your Guild Level is too low for that Kit.</red>"
+# Placeholder: %time% is a formatted duration until the kit can be claimed again.
+kit-cooldown: "<red>That kit is on cooldown for %time%.</red>"
+inventory-full: "<red>Your inventory is full. Make space and try again.</red>"
+
+# Active boost messages. Boosts are triggered from /guild menu buttons.
+# Placeholders: %boost% is the boost name, %duration% is the configured duration,
+# and %remaining% is the number of uses left today.
+boost-activated: "<green>Activated %boost% for %duration%. %remaining% use(s) left today.</green>"
+# Placeholder: %boost% is the boost name.
+boost-exhausted: "<yellow>%boost% has no uses left today.</yellow>"
+boost-locked: "<red>Your Guild Level is too low for that Boost.</red>"
+boost-unavailable: "<red>That boost is not available right now.</red>"

@@ -1,0 +1,99 @@
+package ai.epic.guilds.service;
+
+import ai.epic.core.api.ApiVersion;
+import ai.epic.core.api.EpicAiCoreApi;
+import ai.epic.core.api.PluginKey;
+import ai.epic.core.api.actor.OwnerKey;
+import ai.epic.core.api.capability.ActorCapability;
+import java.util.EnumSet;
+import java.util.Set;
+import org.bukkit.Server;
+import org.bukkit.plugin.RegisteredServiceProvider;
+
+/**
+ * What the whole of EpicAI Guilds requires of EpicAI-Core, and how it names itself to Core.
+ *
+ * <p>Two parts of the plugin stand on Core: the guild leaders, whose bodies Core carries, and the
+ * shops, Assignments and join costs, which take what an item is worth from Core's economy service
+ * ({@code EpicAiCoreApi.economy()}, since API 2.120); and at enable Guilds asks which worlds were
+ * replaced ({@code EpicAiCoreApi.worlds()}, API 3.11) to clear what was bound to them. {@link #require} is the plugin's first act at enable,
+ * before configuration or storage. Guildmasters require the 3.25 consumed-use contract; Guilds runs only on the Core API generation it was built and
+ * verified against ({@link #REQUIRED_API} or a later minor of the same major) and only when Core's
+ * platform advertises the mechanisms the leaders use. A failure disables the whole plugin with the
+ * message {@link #validationFailure} gives. Move {@link #REQUIRED_API} forward whenever Guilds is
+ * rebuilt against and starts to use a newer Core.
+ *
+ * <p>Guilds submits every Core request as {@link #PLUGIN_KEY}, reports its shop sales under it, and
+ * owns each guild leader under {@link #ownerKey(long)} in the same namespace, the pairing Core
+ * requires before it grants lifecycle ownership.
+ *
+ * <p>Pure JDK and {@code ai.epic.core.api}, except that {@link #require} reads Bukkit's service
+ * manager for Core's registration.
+ */
+public final class GuildsCoreContract {
+    /** The submitting-plugin key and owner namespace of every Guilds request. */
+    public static final PluginKey PLUGIN_KEY = new PluginKey("epicai-guilds");
+    /** The Core API generation Guilds compiles and is verified against. */
+    public static final ApiVersion REQUIRED_API = new ApiVersion(3, 25);
+    /**
+     * Platform mechanisms the leaders depend on: roaming walks ({@code LOCAL_NAVIGATION}) and
+     * facing a player with the guild menu open ({@code LOOK}).
+     */
+    static final Set<ActorCapability> REQUIRED_CAPABILITIES = Set.copyOf(EnumSet.of(
+            ActorCapability.LOCAL_NAVIGATION,
+            ActorCapability.LOOK
+    ));
+
+    private GuildsCoreContract() {
+    }
+
+    /**
+     * Resolves Core's service and checks it against this contract.
+     *
+     * @param server the running server, whose service manager holds Core's registration
+     * @return Core's API service
+     * @throws IllegalStateException when Core registered no service or does not meet the contract;
+     *     the plugin's enable path disables the plugin with this message
+     */
+    public static EpicAiCoreApi require(Server server) {
+        RegisteredServiceProvider<EpicAiCoreApi> registration = server.getServicesManager()
+                .getRegistration(EpicAiCoreApi.class);
+        if (registration == null || registration.getProvider() == null) {
+            throw new IllegalStateException("EpicAI-Core did not register its EpicAiCoreApi service");
+        }
+        EpicAiCoreApi api = registration.getProvider();
+        String failure = validationFailure(api.apiVersion(), api.capabilities().platformCapabilities());
+        if (failure != null) {
+            throw new IllegalStateException(failure);
+        }
+        return api;
+    }
+
+    /**
+     * The stable owner key of one guild-leader record.
+     *
+     * @param leaderId the positive leader-record id from storage
+     * @return {@code epicai-guilds:guild-leader/<leaderId>}
+     */
+    static OwnerKey ownerKey(long leaderId) {
+        return new OwnerKey(PLUGIN_KEY.value(), "guild-leader/" + leaderId);
+    }
+
+    /**
+     * Explains why the running Core cannot carry Guilds, or returns null when it can.
+     *
+     * @param version Core's reported API version
+     * @param platformCapabilities the capabilities Core's platform reports
+     * @return the startup failure message, or null
+     */
+    static String validationFailure(ApiVersion version, Set<ActorCapability> platformCapabilities) {
+        if (version == null || !version.supports(REQUIRED_API)) {
+            return "EpicAI Guilds requires EpicAI-Core API " + REQUIRED_API.major() + "." + REQUIRED_API.minor()
+                    + " or a later " + REQUIRED_API.major() + ".x; Core reports " + version;
+        }
+        Set<ActorCapability> available = platformCapabilities == null ? Set.of() : platformCapabilities;
+        EnumSet<ActorCapability> missing = EnumSet.copyOf(REQUIRED_CAPABILITIES);
+        missing.removeAll(available);
+        return missing.isEmpty() ? null : "EpicAI-Core is missing required platform capabilities: " + missing;
+    }
+}

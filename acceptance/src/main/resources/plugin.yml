@@ -1,0 +1,26 @@
+# Separate plugin for isolated restart and API tests. Gradle expands the version.
+name: EpicAI-GuildsAcceptance
+version: ${version}
+main: ai.epic.guilds.acceptance.GuildsAcceptancePlugin
+description: Test-instance restart acceptance harness for EpicAI Guilds. Never ships.
+author: EpicAI
+
+# Same Paper line as EpicAI-Guilds; the exact build follows Core's reviewed pin.
+api-version: '26.3'
+
+# Needs worlds for the same reason EpicAI-Guilds does, and must enable after it.
+load: POSTWORLD
+
+# EpicAI-Guilds registers the public API this plugin reads, and bundles the SQLite driver this
+# plugin uses for its read-only snapshot connection.
+depend:
+  - EpicAI-Guilds
+
+commands:
+  # Console and RCON only, enforced in AcceptanceCommand; a player gets a refusal, so this command
+  # has no permission to grant. The external test driver is the normal caller.
+  # unstock removes only a named, measured fixture delta through the trusted API;
+  # it never clears a shop or infers what an uncertain action did.
+  guildsaccept:
+    description: Arms one restart checkpoint, captures acceptance snapshots and runs the trusted-API probe.
+    usage: /guildsaccept status | arm <checkpoint> <player-uuid> [kind] [ttl-seconds] | disarm | snapshot <player-uuid> [label] | result | signal <player-name> <word> | usewatch <player-uuid> <body-uuid> | usewatch result | stock <guild> <material|material:potion> <amount> | unstock <guild> <material|material:potion> <amount> | probe stock <guild> <material|material:potion> | probe xp <player-uuid> | probe result

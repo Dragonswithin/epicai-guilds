@@ -1,0 +1,68 @@
+# Paper plugin descriptor for EpicAI Guilds.
+#
+# Editing standard for this project:
+# - Keep plugin descriptors self documenting. Document each command and permission.
+# - This file is read by Paper at startup and by Gradle resource processing.
+# - ${version} is expanded from build.gradle.kts during processResources.
+
+# Public plugin identity shown by Paper and server tooling. The name is also the
+# data folder (plugins/EpicAI-Guilds) and the namespace of this plugin's
+# NamespacedKeys (epicai-guilds:...).
+name: EpicAI-Guilds
+version: ${version}
+main: ai.epic.guilds.EpicAiGuildsPlugin
+description: Guild progression, assignments, kits, and guild leaders carried out by EpicAI-Core.
+author: EpicAI
+
+# Paper API line. The exact Paper build follows EpicAI-Core's reviewed
+# paperApiVersion pin, which scripts/run_gradle_serial.sh passes to Gradle.
+api-version: '26.3'
+
+# Leaders are restored after worlds are available.
+load: POSTWORLD
+
+# EpicAI-Core is the actor runtime: it spawns, moves, presents, equips and
+# persists each guild-leader body. This plugin decides what a leader does
+# through Core's public API (ai.epic.core.api) only.
+depend:
+  - EpicAI-Core
+
+# Optional integrations. EpicAI Guilds must still load when they are absent:
+# BlueMap shows guild-leader markers; WorldEdit or FastAsyncWorldEdit previews
+# and places Guild Works schematics; DiscordSRV carries the enabled Chat & Tab
+# Prefix into outgoing Discord chat (plain text; Minecraft colours do not carry).
+# EssentialsChat installs its chat renderer at HIGHEST during enable. Load after
+# it so Guilds can prepend the rank to its nickname and preserve its format.
+softdepend:
+  - BlueMap
+  - WorldEdit
+  - FastAsyncWorldEdit
+  - DiscordSRV
+  - EssentialsChat
+
+# Command registration.
+commands:
+  # Player command for the guild menu. Other /guild subcommands are
+  # admin-only fallback actions enforced in code.
+  guild:
+    description: Opens the player guild menu plus admin fallback guild actions.
+    usage: /guild
+  # Administrative command for reloads, leader spawning/removal, shop stock
+  # clearing and the read-only shop reads (/epicaiguilds shop offers <guild>:
+  # each stocked item's visitor and member offer from EpicAI-Core's economy;
+  # /epicaiguilds shop work <guild>: join costs and generated delivery
+  # Assignments), progress edits, assignment management, and the one-time HELGuilds import
+  # (/epicaiguilds import helguilds [confirm]; without confirm it only reports).
+  # Access is restricted to OP or epicaiguilds.admin.
+  epicaiguilds:
+    description: EpicAI Guilds admin command.
+    usage: /epicaiguilds
+    permission: epicaiguilds.admin
+
+# Permission defaults.
+permissions:
+  # Administrative permission. Keep default: op so normal players cannot spawn
+  # guildmasters, use typed fallback subcommands, or run maintenance commands.
+  epicaiguilds.admin:
+    description: Allows EpicAI Guilds administration.
+    default: op
