@@ -4,64 +4,126 @@ import ai.epic.core.api.economy.EconomySnapshot;
 import ai.epic.guilds.config.ConfigLoadException;
 import ai.epic.guilds.config.GuildConfigLoader;
 import ai.epic.guilds.config.MessageService;
+import ai.epic.guilds.config.PreparedReload;
+import ai.epic.guilds.config.SettingsFiles;
 import ai.epic.guilds.config.VersionedConfigUpdater;
 import ai.epic.guilds.domain.GuildCatalog;
 import ai.epic.guilds.economy.GuildEconomy;
-import java.io.File;
+import ai.epic.guilds.tools.ToolAccess;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.logging.Logger;
 
 /**
- * The plugin's configuration files for {@link EpicAiGuildsLifecycle}: it installs or upgrades the
- * versioned {@code config.yml} and {@code messages.yml} (a newer bundled version replaces the
- * server's file and keeps a {@code .bak}), loads messages, loads the guild catalog against
- * EpicAI-Core's economy through {@link GuildConfigLoader}, and installs bundled Guild Works
- * schematics. Server thread; it reads and writes only the plugin's data folder.
+ * The plugin's configuration files for {@link EpicAiGuildsLifecycle}. At startup it installs or
+ * upgrades the versioned {@code config.yml} and {@code messages.yml} (a newer bundled version
+ * replaces the server's file and keeps a {@code .bak}).
+ *
+ * <p>A start ({@link #load}) and a reload ({@link #prepareReload}) then read both files and check
+ * them in the same way, the messages through {@link MessageService} and the guilds against
+ * EpicAI-Core's economy through {@link GuildConfigLoader}, before anything takes effect. A file that
+ * is refused therefore changes nothing.
+ *
+ * <p>It also reads what the AI tools may do, and installs bundled Guild Works schematics. Server
+ * thread; it reads and writes only the plugin's data folder.
  */
 public final class EpicAiGuildsConfiguration {
-    private final EpicAiGuildsPlugin plugin;
-    private final Clock clock;
+    private final Path dataFolder;
+    private final Function<String, InputStream> bundled;
+    private final Logger logger;
     private final GuildConfigLoader configLoader = new GuildConfigLoader();
     private final VersionedConfigUpdater configUpdater;
     private final MessageService messages = new MessageService();
+    private SettingsFiles loaded;
 
-    public EpicAiGuildsConfiguration(EpicAiGuildsPlugin plugin, Clock clock) {
-        this.plugin = plugin;
-        this.clock = clock;
+    /** Both files, valid, and the guilds that follow from them and from EpicAI-Core's economy. */
+    private record Checked(SettingsFiles files, GuildCatalog catalog) {
+    }
+
+    /**
+     * Knows where the files are and reads nothing yet.
+     *
+     * @param dataFolder the plugin's data folder
+     * @param bundled opens a file of the plugin's jar, or returns null when there is none
+     * @param logger the plugin's logger
+     * @param clock names the backup of a file that is replaced
+     */
+    public EpicAiGuildsConfiguration(Path dataFolder, Function<String, InputStream> bundled, Logger logger, Clock clock) {
+        this.dataFolder = dataFolder.toAbsolutePath().normalize();
+        this.bundled = bundled;
+        this.logger = logger;
         this.configUpdater = new VersionedConfigUpdater(clock);
     }
 
+    /** The messages that the plugin sends. They are there once the files are loaded. */
     public MessageService messages() {
         return messages;
     }
 
+    /** Installs or upgrades both files. Only a server start does this. */
     public void initialize() throws ConfigLoadException {
         updateVersionedConfig("config.yml", "config-version");
         updateVersionedConfig("messages.yml", "messages-version");
-        plugin.reloadConfig();
-        messages.load(new File(plugin.getDataFolder(), "messages.yml"));
-    }
-
-    public void reload() {
-        plugin.reloadConfig();
-        messages.load(new File(plugin.getDataFolder(), "messages.yml"));
     }
 
     /**
-     * Loads the guild catalog against EpicAI-Core's economy as it stands now.
+     * Reads both files, and runs with them from here on.
      *
-     * @param economy Guilds' reader of Core's economy
-     * @return the catalog
-     * @throws ConfigLoadException when the configuration is invalid or Core gives no economy snapshot
+     * @param economy Guilds' reader of Core's economy, whose present values the guilds are made with
+     * @return the guilds, which the caller passes on
+     * @throws ConfigLoadException when a file is invalid or Core gives no economy snapshot
      */
-    public GuildCatalog loadCatalog(GuildEconomy economy) {
+    public GuildCatalog load(GuildEconomy economy) {
+        Checked checked = read(economy);
+        use(checked);
+        return checked.catalog();
+    }
+
+    /**
+     * Reads and checks both files as {@link #load} does, and changes nothing until the reload is made.
+     *
+     * @param economy Guilds' reader of Core's economy, whose present values the guilds are made with
+     * @param passOn gets the guilds when the reload is made
+     * @throws ConfigLoadException when a file is invalid or Core gives no economy snapshot
+     */
+    public PreparedReload prepareReload(GuildEconomy economy, Consumer<GuildCatalog> passOn) {
+        Checked checked = read(economy);
+        return new PreparedReload(loaded.changesTo(checked.files()), () -> {
+            use(checked);
+            passOn.accept(checked.catalog());
+        });
+    }
+
+    private Checked read(GuildEconomy economy) {
+        SettingsFiles files = SettingsFiles.read(dataFolder);
+        new MessageService().load(files.messages());
         EconomySnapshot snapshot = economy.snapshot().orElseThrow(() -> new ConfigLoadException(
                 "EpicAI-Core's economy gave no snapshot; guild goods cannot be valued"));
-        return configLoader.load(plugin.getConfig(), snapshot);
+        return new Checked(files, configLoader.load(files.config(), snapshot));
+    }
+
+    private void use(Checked checked) {
+        messages.load(checked.files().messages());
+        loaded = checked.files();
+    }
+
+    /** The files that the plugin runs with. */
+    public SettingsFiles loaded() {
+        return loaded;
+    }
+
+    /**
+     * What {@code ai-tools.access} lets an AI assistant do. The lifecycle asks once, when the server
+     * starts, so a reload does not change it.
+     */
+    public ToolAccess aiToolsAccess() {
+        return ToolAccess.of(loaded.config().get("ai-tools.access"), logger);
     }
 
     public void installBundledSchematics(GuildCatalog catalog) {
@@ -75,7 +137,7 @@ public final class EpicAiGuildsConfiguration {
             }
         }
         if (installed > 0) {
-            plugin.getLogger().info("Installed " + installed + " bundled Guild Works schematic(s).");
+            logger.info("Installed " + installed + " bundled Guild Works schematic(s).");
         }
     }
 
@@ -90,7 +152,6 @@ public final class EpicAiGuildsConfiguration {
             return 0;
         }
 
-        Path dataFolder = plugin.getDataFolder().toPath().toAbsolutePath().normalize();
         Path target = dataFolder.resolve(relativePath).normalize();
         if (!target.startsWith(dataFolder)) {
             throw new ConfigLoadException("Guild Works schematic path leaves the plugin data folder: " + schematicPath);
@@ -99,9 +160,9 @@ public final class EpicAiGuildsConfiguration {
             return 0;
         }
 
-        try (InputStream resource = plugin.getResource(schematicPath)) {
+        try (InputStream resource = bundled.apply(schematicPath)) {
             if (resource == null) {
-                plugin.getLogger().warning("Missing bundled Guild Works schematic resource: " + schematicPath);
+                logger.warning("Missing bundled Guild Works schematic resource: " + schematicPath);
                 return 0;
             }
             Path parent = target.getParent();
@@ -117,17 +178,17 @@ public final class EpicAiGuildsConfiguration {
     }
 
     private void updateVersionedConfig(String resourcePath, String versionKey) {
-        try (InputStream resource = plugin.getResource(resourcePath)) {
+        try (InputStream resource = bundled.apply(resourcePath)) {
             VersionedConfigUpdater.UpdateResult result = configUpdater.update(
-                    new File(plugin.getDataFolder(), resourcePath),
+                    dataFolder.resolve(resourcePath).toFile(),
                     resourcePath,
                     resource,
                     versionKey
             );
             if (result.created()) {
-                plugin.getLogger().info("Created " + resourcePath + " version " + result.bundledVersion() + ".");
+                logger.info("Created " + resourcePath + " version " + result.bundledVersion() + ".");
             } else if (result.changed()) {
-                plugin.getLogger().info("Updated " + resourcePath + " from version "
+                logger.info("Updated " + resourcePath + " from version "
                         + result.previousVersion() + " to " + result.bundledVersion()
                         + ". Backup: " + result.backupFile().getName());
             }

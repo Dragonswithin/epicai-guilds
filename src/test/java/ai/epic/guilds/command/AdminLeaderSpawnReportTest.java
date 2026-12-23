@@ -3,6 +3,7 @@ package ai.epic.guilds.command;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import ai.epic.guilds.config.MessageService;
+import ai.epic.guilds.config.SettingsFiles;
 import ai.epic.guilds.service.LeaderService.LeaderSpawnResult;
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
@@ -25,7 +26,7 @@ class AdminLeaderSpawnReportTest {
         String custom = "messages-version: 5\nleader-spawned: 'Custom %guild% #%id%'\n";
         Files.writeString(file, custom);
         var messages = new MessageService();
-        messages.load(file.toFile());
+        messages.load(SettingsFiles.read(working).messages());
         List<String> sent = new ArrayList<>();
         CommandSender sender = (CommandSender) Proxy.newProxyInstance(CommandSender.class.getClassLoader(),
                 new Class<?>[]{CommandSender.class}, (proxy, method, args) -> {

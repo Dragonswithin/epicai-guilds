@@ -12,25 +12,36 @@ import org.bukkit.Location;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 
-/** Runs player-positioned leader creation and reports confirmed retirements after the spawn flow finishes. */
+/**
+ * The {@code /epicaiguilds leader} subcommands. {@link LeaderService} decides and answers when it is
+ * done; this class reads the arguments and tells the sender the result, or why it was refused.
+ */
 public final class AdminLeaderCommandHandler {
+    private static final String SPAWN = "/epicaiguilds leader spawn <guild>";
+    private static final String REMOVE = "/epicaiguilds leader remove <id>";
+    private static final String LIST = "/epicaiguilds leader list";
+    static final List<String> FORMS = List.of(SPAWN, REMOVE, LIST);
+
     private AdminLeaderCommandHandler() {
     }
 
     public static void handle(LeaderService leaderService, MessageService messages, GuildCatalog catalog, CommandSender sender, String[] args) {
         if (args.length < 2) {
-            sendUsage(sender);
+            FORMS.forEach(sender::sendMessage);
             return;
         }
         switch (args[1].toLowerCase(Locale.ROOT)) {
             case "spawn" -> spawn(leaderService, messages, catalog, sender, args);
             case "remove" -> remove(leaderService, messages, sender, args);
-            case "list" -> list(leaderService, sender);
+            case "list" -> list(leaderService, sender, args);
             default -> sender.sendMessage("/epicaiguilds leader <spawn|remove|list>");
         }
     }
 
     private static void spawn(LeaderService leaderService, MessageService messages, GuildCatalog catalog, CommandSender sender, String[] args) {
+        if (AdminCommandHandlers.refusesExtraWords(sender, args, SPAWN)) {
+            return;
+        }
         if (!(sender instanceof Player player)) {
             messages.send(sender, "player-only");
             return;
@@ -58,7 +69,10 @@ public final class AdminLeaderCommandHandler {
 
     private static void remove(LeaderService leaderService, MessageService messages, CommandSender sender, String[] args) {
         if (args.length < 3) {
-            sender.sendMessage("/epicaiguilds leader remove <id>");
+            sender.sendMessage(REMOVE);
+            return;
+        }
+        if (AdminCommandHandlers.refusesExtraWords(sender, args, REMOVE)) {
             return;
         }
         long id = parseLong(args[2], -1);
@@ -66,16 +80,21 @@ public final class AdminLeaderCommandHandler {
             messages.send(sender, "leader-not-found");
             return;
         }
-        leaderService.removeLeaderAsync(id, removed -> {
-            if (removed) {
+        leaderService.removeLeaderDetailedAsync(id, removed -> {
+            if (removed.success()) {
                 messages.send(sender, "leader-removed", java.util.Map.of("id", String.valueOf(id)));
-            } else {
+            } else if (removed.record() == null) {
                 messages.send(sender, "leader-not-found");
+            } else {
+                sender.sendMessage(removed.message());
             }
         });
     }
 
-    private static void list(LeaderService leaderService, CommandSender sender) {
+    private static void list(LeaderService leaderService, CommandSender sender, String[] args) {
+        if (AdminCommandHandlers.refusesExtraWords(sender, args, LIST)) {
+            return;
+        }
         leaderService.leadersAsync(leaders -> {
             sender.sendMessage("Guild leaders:");
             for (LeaderRecord leader : leaders) {
@@ -104,11 +123,5 @@ public final class AdminLeaderCommandHandler {
         } catch (NumberFormatException ex) {
             return fallback;
         }
-    }
-
-    private static void sendUsage(CommandSender sender) {
-        sender.sendMessage("/epicaiguilds leader spawn <guild>");
-        sender.sendMessage("/epicaiguilds leader remove <id>");
-        sender.sendMessage("/epicaiguilds leader list");
     }
 }

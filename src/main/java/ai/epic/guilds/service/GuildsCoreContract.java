@@ -27,8 +27,8 @@ import org.bukkit.plugin.RegisteredServiceProvider;
  * owns each guild leader under {@link #ownerKey(long)} in the same namespace, the pairing Core
  * requires before it grants lifecycle ownership.
  *
- * <p>Pure JDK and {@code ai.epic.core.api}, except that {@link #require} reads Bukkit's service
- * manager for Core's registration.
+ * <p>Pure JDK and {@code ai.epic.core.api}, except that {@link #find} and {@link #require} read
+ * Bukkit's service manager for Core's registration.
  */
 public final class GuildsCoreContract {
     /** The submitting-plugin key and owner namespace of every Guilds request. */
@@ -48,6 +48,37 @@ public final class GuildsCoreContract {
     }
 
     /**
+     * What stands behind {@link #require}: the Core that is registered now and whether it will do.
+     *
+     * @param api Core's API service, or null when Core registered none
+     * @param version the API version Core reports as major and minor, or null
+     * @param failure why Guilds cannot run on it, or null when it can
+     */
+    public record Finding(EpicAiCoreApi api, String version, String failure) {
+    }
+
+    /**
+     * Looks up Core's service and checks it against this contract, without failing.
+     *
+     * @param server the running server, whose service manager holds Core's registration
+     * @return what was found
+     */
+    public static Finding find(Server server) {
+        RegisteredServiceProvider<EpicAiCoreApi> registration = server.getServicesManager()
+                .getRegistration(EpicAiCoreApi.class);
+        if (registration == null || registration.getProvider() == null) {
+            return new Finding(null, null, "EpicAI-Core did not register its EpicAiCoreApi service");
+        }
+        EpicAiCoreApi api = registration.getProvider();
+        ApiVersion version = api.apiVersion();
+        return new Finding(
+                api,
+                version == null ? null : version.major() + "." + version.minor(),
+                validationFailure(version, api.capabilities().platformCapabilities())
+        );
+    }
+
+    /**
      * Resolves Core's service and checks it against this contract.
      *
      * @param server the running server, whose service manager holds Core's registration
@@ -56,17 +87,16 @@ public final class GuildsCoreContract {
      *     the plugin's enable path disables the plugin with this message
      */
     public static EpicAiCoreApi require(Server server) {
-        RegisteredServiceProvider<EpicAiCoreApi> registration = server.getServicesManager()
-                .getRegistration(EpicAiCoreApi.class);
-        if (registration == null || registration.getProvider() == null) {
-            throw new IllegalStateException("EpicAI-Core did not register its EpicAiCoreApi service");
+        Finding found = find(server);
+        if (found.failure() != null) {
+            throw new IllegalStateException(found.failure());
         }
-        EpicAiCoreApi api = registration.getProvider();
-        String failure = validationFailure(api.apiVersion(), api.capabilities().platformCapabilities());
-        if (failure != null) {
-            throw new IllegalStateException(failure);
-        }
-        return api;
+        return found.api();
+    }
+
+    /** The Core API generations Guilds runs on, in words. */
+    public static String requiredVersions() {
+        return REQUIRED_API.major() + "." + REQUIRED_API.minor() + " or a later " + REQUIRED_API.major() + ".x";
     }
 
     /**
@@ -88,8 +118,7 @@ public final class GuildsCoreContract {
      */
     static String validationFailure(ApiVersion version, Set<ActorCapability> platformCapabilities) {
         if (version == null || !version.supports(REQUIRED_API)) {
-            return "EpicAI Guilds requires EpicAI-Core API " + REQUIRED_API.major() + "." + REQUIRED_API.minor()
-                    + " or a later " + REQUIRED_API.major() + ".x; Core reports " + version;
+            return "EpicAI Guilds requires EpicAI-Core API " + requiredVersions() + "; Core reports " + version;
         }
         Set<ActorCapability> available = platformCapabilities == null ? Set.of() : platformCapabilities;
         EnumSet<ActorCapability> missing = EnumSet.copyOf(REQUIRED_CAPABILITIES);

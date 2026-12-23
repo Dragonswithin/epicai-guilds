@@ -8,6 +8,7 @@ import ai.epic.core.api.actor.ActorChunkResidencyPolicy;
 import ai.epic.core.api.actor.ActorId;
 import ai.epic.core.api.actor.ActorIdPolicy;
 import ai.epic.core.api.actor.ActorKind;
+import ai.epic.core.api.actor.ActorLifecycleState;
 import ai.epic.core.api.actor.ActorSnapshot;
 import ai.epic.core.api.actor.OwnerKey;
 import ai.epic.core.api.capability.ActorConduct;
@@ -168,6 +169,28 @@ final class CoreLeaderPlatform implements LeaderRuntimePlatform {
             logger.log(Level.WARNING, "Could not resolve EpicAI-Core guild leader "
                     + GuildsCoreContract.ownerKey(record.id()), ex);
             return Optional.empty();
+        }
+    }
+
+    @Override
+    public LeaderStanding.Presence presence(LeaderRecord record) {
+        try {
+            ApiResult<ActorSnapshot> found = api.actors().byOwnerKey(GuildsCoreContract.ownerKey(record.id()));
+            if (found.outcome() == ApiOutcome.NOT_FOUND) {
+                return LeaderStanding.Presence.NOT_REGISTERED;
+            }
+            if (!done(found)) {
+                return LeaderStanding.Presence.UNKNOWN;
+            }
+            ActorSnapshot snapshot = found.value().orElseThrow();
+            if (snapshot.lifecycleState() == ActorLifecycleState.REVIEW_REQUIRED) {
+                return LeaderStanding.Presence.NEEDS_REVIEW;
+            }
+            return snapshot.bindingAvailable() ? LeaderStanding.Presence.PRESENT : LeaderStanding.Presence.AWAY;
+        } catch (RuntimeException ex) {
+            logger.log(Level.WARNING, "Could not read EpicAI-Core guild leader "
+                    + GuildsCoreContract.ownerKey(record.id()), ex);
+            return LeaderStanding.Presence.UNKNOWN;
         }
     }
 

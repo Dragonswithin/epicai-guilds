@@ -6,10 +6,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.stream.Stream;
 import org.bukkit.Material;
 import org.bukkit.potion.PotionType;
 import org.junit.jupiter.api.Test;
 
+/**
+ * Covers {@link AssignmentSelector}: which Assignments a draw prefers, how deliveries are fitted to
+ * the Guild Shop's stock, and when there is nothing to draw.
+ */
 class AssignmentSelectorTest {
     @Test
     void prefersCurrentLevelTasksWhenEnoughExist() {
@@ -131,6 +136,33 @@ class AssignmentSelectorTest {
 
         assertThat(selected).extracting(TaskDefinition::id)
                 .containsExactly("l1_a");
+    }
+
+    @Test
+    void aDrawIsEmptyOnlyWhenNothingIsOpenHoweverFullTheShopIs() {
+        List<TaskDefinition> deliveries = List.of(
+                deliveryTask("coal", 2, Set.of(Material.COAL)),
+                deliveryTask("boats", 2, Set.of(Material.OAK_BOAT, Material.SPRUCE_BOAT)),
+                potionDeliveryTask("potions", 2, Set.of(Material.POTION), Set.of(PotionType.SWIFTNESS)));
+        List<TaskDefinition> work = List.of(task("break_stone", 2), task("break_deepslate", 2));
+        List<TaskDefinition> both = Stream.concat(deliveries.stream(), work.stream()).toList();
+        Map<Material, Integer> full = Map.of(Material.COAL, Integer.MAX_VALUE,
+                Material.OAK_BOAT, Integer.MAX_VALUE, Material.SPRUCE_BOAT, Integer.MAX_VALUE);
+        List<PotionStockEntry> fullOfPotions =
+                List.of(new PotionStockEntry(Material.POTION, PotionType.SWIFTNESS, Integer.MAX_VALUE));
+
+        for (List<TaskDefinition> pool : List.of(deliveries, work, both, deliveries.subList(0, 1), work.subList(0, 1))) {
+            assertThat(AssignmentSelector.openAt(pool, 1)).isEmpty();
+            assertThat(AssignmentSelector.openAt(pool, 2)).isEqualTo(pool);
+            for (int count = 1; count <= 6; count++) {
+                for (long seed = 0; seed < 20; seed++) {
+                    assertThat(AssignmentSelector.selectStockAware(pool, count, 1, new Random(seed), Map.of(), List.of()))
+                            .as("nothing is open").isEmpty();
+                    assertThat(AssignmentSelector.selectStockAware(pool, count, 2, new Random(seed), full, fullOfPotions))
+                            .as("%d of %s, seed %d", count, pool, seed).hasSize(Math.min(count, pool.size()));
+                }
+            }
+        }
     }
 
     private TaskDefinition task(String id, int minLevel) {

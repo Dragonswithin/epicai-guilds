@@ -19,7 +19,10 @@ import java.util.logging.Logger;
 import org.bukkit.Material;
 import org.junit.jupiter.api.Test;
 
-/** Drives real Guilds creation, restore and event dispatch against narrowly recorded Core API calls. */
+/**
+ * Drives real Guilds creation, restore, event dispatch and the read of a leader's presence against
+ * narrowly recorded Core API calls.
+ */
 class CoreLeaderConductTest {
     private final ActorId actor = new ActorId(UUID.randomUUID());
     private final UUID player = UUID.randomUUID();
@@ -33,6 +36,7 @@ class CoreLeaderConductTest {
     private final List<String> changes = new ArrayList<>();
     private ActorConduct conduct = ActorConduct.DEFAULT;
     private ActorSnapshot existing;
+    private ApiResult<?> lookupFailure;
     private CoreEventListener listener;
 
     @Test
@@ -75,6 +79,21 @@ class CoreLeaderConductTest {
         assertThat(rebound).containsExactly(actor.value());
     }
 
+    @Test
+    void presenceFollowsCoresActorAndChangesNothing() {
+        var platform = platform();
+        assertThat(platform.presence(record)).isEqualTo(LeaderStanding.Presence.NOT_REGISTERED);
+        existing = actor(ActorLifecycleState.ACTIVE, true);
+        assertThat(platform.presence(record)).isEqualTo(LeaderStanding.Presence.PRESENT);
+        existing = actor(ActorLifecycleState.ACTIVE, false);
+        assertThat(platform.presence(record)).isEqualTo(LeaderStanding.Presence.AWAY);
+        existing = actor(ActorLifecycleState.REVIEW_REQUIRED, false);
+        assertThat(platform.presence(record)).isEqualTo(LeaderStanding.Presence.NEEDS_REVIEW);
+        lookupFailure = ApiResult.failure(ApiOutcome.UNAVAILABLE, "starting", "starting");
+        assertThat(platform.presence(record)).isEqualTo(LeaderStanding.Presence.UNKNOWN);
+        assertThat(changes).isEmpty();
+    }
+
     private void emit(CoreEventDetail detail) {
         CoreEventKind kind = detail instanceof CoreEventDetail.PlayerInteraction
                 ? CoreEventKind.INTERACTION : CoreEventKind.ACTOR_LIFECYCLE;
@@ -83,15 +102,20 @@ class CoreLeaderConductTest {
     }
 
     private ActorSnapshot bound() {
+        return actor(ActorLifecycleState.ACTIVE, true);
+    }
+
+    private ActorSnapshot actor(ActorLifecycleState lifecycle, boolean body) {
         var capabilities = new ActorCapabilitySet(Set.of());
         var profile = new ActorPhysicalProfile(1, .6, 1.8, 1.5, 1.62, .6, .1, .13, .02, .026, 0, .42, 3, true, capabilities);
-        return new ActorSnapshot(actor, ActorKind.MANNEQUIN, body, GuildsCoreContract.ownerKey(1), Set.of(),
-                ActorLifecycleState.ACTIVE, profile, capabilities, ActorChunkResidencyPolicy.PLAYER_LOADED_ONLY,
-                Optional.of(anchor), true, Instant.EPOCH);
+        return new ActorSnapshot(actor, ActorKind.MANNEQUIN, this.body, GuildsCoreContract.ownerKey(1), Set.of(),
+                lifecycle, profile, capabilities, ActorChunkResidencyPolicy.PLAYER_LOADED_ONLY,
+                Optional.of(anchor), body, Instant.EPOCH);
     }
 
     private CoreLeaderPlatform platform() {
         ActorService actors = stub(ActorService.class, (method, args) -> {
+            if (method.equals("byOwnerKey") && lookupFailure != null) return lookupFailure;
             if (method.equals("byOwnerKey")) return existing == null
                     ? ApiResult.failure(ApiOutcome.NOT_FOUND, "missing", "missing") : ApiResult.success(existing);
             if (method.equals("conduct")) return ApiResult.success(conduct);

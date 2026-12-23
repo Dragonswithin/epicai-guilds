@@ -9,6 +9,7 @@ import ai.epic.guilds.storage.AsyncGuildRepository;
 import ai.epic.guilds.storage.GuildRepository;
 import java.time.Clock;
 import java.util.List;
+import java.util.Map;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.logging.Level;
@@ -29,7 +30,8 @@ import org.bukkit.scheduler.BukkitTask;
  * place for the next restore. Spawn, removal and restore are asynchronous over storage and report
  * through callbacks on the server thread, emitting {@link GuildLeaderChangeEvent} after success. A
  * failure callback can run on the storage thread once shutdown has closed
- * {@link MainThreadHandoff}.
+ * {@link MainThreadHandoff}. {@link #roster} is what the server thread knows meanwhile. Every method
+ * belongs to the server thread.
  */
 public final class LeaderService {
     private final JavaPlugin plugin;
@@ -51,8 +53,12 @@ public final class LeaderService {
             MessageService messages,
             Clock clock
     ) {
+        this(plugin, LeaderServiceContext.create(plugin, repository, asyncRepository, mainThread, clock));
+    }
+
+    LeaderService(JavaPlugin plugin, LeaderServiceContext context) {
         this.plugin = plugin;
-        this.context = LeaderServiceContext.create(plugin, repository, asyncRepository, mainThread, clock);
+        this.context = context;
     }
 
     public void setCatalog(GuildCatalog catalog) {
@@ -130,10 +136,6 @@ public final class LeaderService {
         );
     }
 
-    public void removeLeaderAsync(long id, Consumer<Boolean> afterRemoved) {
-        removeLeaderDetailedAsync(id, result -> afterRemoved.accept(result.success()));
-    }
-
     public void removeLeaderDetailedAsync(long id, Consumer<LeaderRemovalResult> afterRemoved) {
         removeLeaderDetailedAsync(id, "internal", afterRemoved);
     }
@@ -152,6 +154,22 @@ public final class LeaderService {
 
     public void leadersAsync(Consumer<List<LeaderRecord>> afterLoaded) {
         context.queryCoordinator.loadLeaders(afterLoaded);
+    }
+
+    /** The stored leaders and what is being done to them, for a decision that cannot wait for storage. */
+    public LeaderRoster roster() {
+        return context.roster;
+    }
+
+    /**
+     * How each guild's leader stands now. It only looks: no body appears, moves or changes. Server
+     * thread.
+     *
+     * @param records the stored leader records, as {@link #leadersAsync} and storage give them
+     * @return the standing of each guild's current leader by guild ID; a guild without a record is absent
+     */
+    public Map<String, LeaderStanding> standings(List<LeaderRecord> records) {
+        return context.queryCoordinator.standings(records);
     }
 
     public void restoreLeaders() {

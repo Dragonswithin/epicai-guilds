@@ -45,17 +45,17 @@ public final class AdminCommand implements TabExecutor {
             return true;
         }
         if (args.length == 0) {
-            AdminCommandHandlers.sendHelp(label, sender);
+            AdminCommandHandlers.sendHelp(sender);
             return true;
         }
         switch (args[0].toLowerCase(Locale.ROOT)) {
-            case "reload" -> AdminCommandHandlers.handleReload(messages, sender, plugin::reloadPluginState);
+            case "reload" -> AdminCommandHandlers.handleReload(messages, sender, args, plugin::reloadPluginState);
             case "leader" -> AdminCommandHandlers.handleLeader(leaderService, messages, catalog, sender, args);
             case "shop" -> AdminCommandHandlers.handleShop(guildService, messages, plugin.getLogger(), sender, args);
             case "progress" -> AdminCommandHandlers.handleProgress(guildService, sender, args);
             case "assignment" -> AdminCommandHandlers.handleAssignment(guildService, sender, args);
             case "import" -> AdminImportCommandHandler.handle(importService, sender, args);
-            default -> AdminCommandHandlers.sendHelp(command.getName(), sender);
+            default -> AdminCommandHandlers.sendHelp(sender);
         }
         return true;
     }

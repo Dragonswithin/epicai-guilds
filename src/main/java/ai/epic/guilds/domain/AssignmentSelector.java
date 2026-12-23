@@ -12,8 +12,27 @@ import java.util.Set;
 import org.bukkit.Material;
 import org.bukkit.potion.PotionType;
 
+/**
+ * Draws a member's next Assignment set from the guild's {@link TaskDefinition}s that are open at the
+ * member's Guild Level, which {@link #openAt} names. {@link #selectStockAware} fills half the set with
+ * deliveries, the goods the guild shop has least of first, and half with other work, the highest Guild
+ * Level first and shuffled within a level. The stock only sorts and never leaves one out, so a draw is
+ * empty exactly when {@link #openAt} is, and a caller can ask that first. Pure apart from the given
+ * {@link Random}; players do not choose.
+ */
 public final class AssignmentSelector {
     private AssignmentSelector() {
+    }
+
+    /**
+     * The Assignments that a member's set is drawn from. When there are none, no draw can give one.
+     *
+     * @param taskPool the Assignments of the member's guild
+     * @param playerLevel the member's Guild Level
+     * @return those that are open at that level, in the order of the pool
+     */
+    public static List<TaskDefinition> openAt(List<TaskDefinition> taskPool, int playerLevel) {
+        return taskPool.stream().filter(task -> task.openAt(playerLevel)).toList();
     }
 
     public static List<TaskDefinition> select(List<TaskDefinition> taskPool, int count, int playerLevel, Random random) {
@@ -28,13 +47,12 @@ public final class AssignmentSelector {
             Map<Material, Integer> stock,
             List<PotionStockEntry> potionStock
     ) {
-        if (count <= 0 || taskPool.isEmpty()) {
+        List<TaskDefinition> open = openAt(taskPool, playerLevel);
+        if (count <= 0 || open.isEmpty()) {
             return List.of();
         }
-        int normalizedLevel = Math.max(1, playerLevel);
         AssignmentMix mix = assignmentMix(count, random);
-        ArrayList<DeliveryCandidate> deliveryCandidates = new ArrayList<>(taskPool.stream()
-                .filter(task -> task.minLevel() <= normalizedLevel)
+        ArrayList<DeliveryCandidate> deliveryCandidates = new ArrayList<>(open.stream()
                 .filter(task -> task.type() == TaskType.DELIVER_ITEM)
                 .map(task -> deliveryCandidate(task, stock, potionStock))
                 .toList());
@@ -47,7 +65,7 @@ public final class AssignmentSelector {
         Set<String> selectedIds = new HashSet<>();
         addDeliveryCandidates(selected, selectedIds, deliveryCandidates, mix.deliveryCount());
 
-        List<TaskDefinition> nonDeliveryTasks = taskPool.stream()
+        List<TaskDefinition> nonDeliveryTasks = open.stream()
                 .filter(task -> task.type() != TaskType.DELIVER_ITEM)
                 .toList();
         selected.addAll(selectByLevel(nonDeliveryTasks, mix.nonDeliveryCount(), playerLevel, random, selectedIds));
@@ -109,9 +127,7 @@ public final class AssignmentSelector {
         if (count <= 0 || taskPool.isEmpty()) {
             return List.of();
         }
-        int normalizedLevel = Math.max(1, playerLevel);
-        List<TaskDefinition> eligibleTasks = taskPool.stream()
-                .filter(task -> task.minLevel() <= normalizedLevel)
+        List<TaskDefinition> eligibleTasks = openAt(taskPool, playerLevel).stream()
                 .filter(task -> !excludedTaskIds.contains(task.id()))
                 .toList();
         if (eligibleTasks.isEmpty()) {

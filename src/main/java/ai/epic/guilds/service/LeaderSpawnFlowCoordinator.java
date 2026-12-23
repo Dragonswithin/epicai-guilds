@@ -7,7 +7,6 @@ import ai.epic.guilds.domain.GuildCatalog;
 import ai.epic.guilds.domain.GuildDefinition;
 import java.time.Clock;
 import java.time.Instant;
-import java.util.Locale;
 import java.util.function.Consumer;
 import org.bukkit.Location;
 
@@ -20,13 +19,14 @@ import org.bukkit.Location;
  * removed and the previous record restored, or, when even that removal fails, the new leader is
  * kept bound and the failure reported, so no path leaves an unowned actor or a lost record. On
  * success the new actor is bound, starts roaming around the chosen anchor, and its actor id is
- * persisted. At most one spawn per guild runs at a time ({@link LeaderSpawnTracker}). Storage runs
- * through {@link LeaderStorageCoordinator}. Every Core request and success callback runs on the
- * server thread; a failure callback can run on the storage thread after the handoff closes.
+ * persisted. The {@link LeaderRoster} follows each step, and refuses a spawn while the guild's
+ * leader is still being placed or removed. Storage runs through {@link LeaderStorageCoordinator}.
+ * Every Core request and success callback runs on the server thread; a failure callback can run on
+ * the storage thread after the handoff closes.
  */
 final class LeaderSpawnFlowCoordinator {
     private final LeaderStorageCoordinator storageCoordinator;
-    private final LeaderSpawnTracker spawnTracker;
+    private final LeaderRoster roster;
     private final LeaderRoamingController roamingController;
     private final LeaderRuntimePlatform runtimePlatform;
     private final LeaderRuntimeBindings runtimeBindings;
@@ -35,7 +35,7 @@ final class LeaderSpawnFlowCoordinator {
 
     LeaderSpawnFlowCoordinator(
             LeaderStorageCoordinator storageCoordinator,
-            LeaderSpawnTracker spawnTracker,
+            LeaderRoster roster,
             LeaderRoamingController roamingController,
             LeaderRuntimePlatform runtimePlatform,
             LeaderRuntimeBindings runtimeBindings,
@@ -43,7 +43,7 @@ final class LeaderSpawnFlowCoordinator {
             Clock clock
     ) {
         this.storageCoordinator = storageCoordinator;
-        this.spawnTracker = spawnTracker;
+        this.roster = roster;
         this.roamingController = roamingController;
         this.runtimePlatform = runtimePlatform;
         this.runtimeBindings = runtimeBindings;
@@ -60,13 +60,13 @@ final class LeaderSpawnFlowCoordinator {
     ) {
         GuildDefinition guild = catalog.guild(guildId)
                 .orElseThrow(() -> new IllegalArgumentException("Unknown guild " + guildId));
-        String normalizedGuildId = guild.id().toLowerCase(Locale.ROOT);
-        if (!beginLeaderSpawn(normalizedGuildId)) {
+        LeaderRoster.Work first = roster.begin(guild.id(), LeaderRoster.Work.PLACING);
+        if (first != null) {
             afterSpawned.accept(new LeaderService.LeaderSpawnResult(
                             false,
                             -1L,
-                            "leader_spawn_in_progress",
-                            "A guild leader spawn is already in progress for " + guild.id() + ".",
+                            first.refusalCode(),
+                            first.refusal(guild.id()),
                             null,
                             null
             ));
@@ -85,9 +85,9 @@ final class LeaderSpawnFlowCoordinator {
                 anchor.pitch(),
                 Instant.now(clock)
         )), "replace guild leader", result ->
-                ensureReplacement(result, guild, anchor, afterSpawned, refreshMapMarkers, normalizedGuildId),
+                ensureReplacement(result, guild, anchor, afterSpawned, refreshMapMarkers),
                 throwable -> {
-                    endLeaderSpawn(normalizedGuildId);
+                    roster.end(guild.id());
                     afterSpawned.accept(new LeaderService.LeaderSpawnResult(
                             false,
                             -1L,
@@ -104,10 +104,11 @@ final class LeaderSpawnFlowCoordinator {
             GuildDefinition guild,
             WorldPosition anchor,
             Consumer<LeaderService.LeaderSpawnResult> afterSpawned,
-            Runnable refreshMapMarkers,
-            String normalizedGuildId
+            Runnable refreshMapMarkers
     ) {
         ai.epic.guilds.domain.LeaderRecord record = replacement.leader();
+        replacement.previousLeaders().forEach(previous -> roster.deleted(previous.id()));
+        roster.stored(record);
         LeaderRuntimePlatform.Registration registration = runtimePlatform.ensure(
                 record,
                 guild,
@@ -119,7 +120,8 @@ final class LeaderSpawnFlowCoordinator {
                     storageCoordinator.runStorage(repo -> repo.rollbackLeaderReplacement(record.id(), replacement.previousLeaders())),
                     "roll back failed EpicAI-Core guild leader registration",
                     ignored -> {
-                        endLeaderSpawn(normalizedGuildId);
+                        rolledBack(replacement);
+                        roster.end(guild.id());
                         afterSpawned.accept(new LeaderService.LeaderSpawnResult(
                                 false,
                                 -1L,
@@ -130,7 +132,7 @@ final class LeaderSpawnFlowCoordinator {
                         ));
                     },
                     throwable -> {
-                        endLeaderSpawn(normalizedGuildId);
+                        roster.end(guild.id());
                         afterSpawned.accept(new LeaderService.LeaderSpawnResult(
                                 false,
                                 -1L,
@@ -158,7 +160,6 @@ final class LeaderSpawnFlowCoordinator {
                         previous,
                         previousBinding.orElse(null),
                         registration.binding(),
-                        normalizedGuildId,
                         afterSpawned,
                         refreshMapMarkers,
                         removed
@@ -177,8 +178,9 @@ final class LeaderSpawnFlowCoordinator {
                 storageCoordinator.runStorage(repo -> repo.updateLeaderRuntimeBinding(record.id(), binding.actorId(), null)),
                 "persist EpicAI-Core guild leader binding",
                 ignored -> {
+                    roster.stored(LeaderRestoreCoordinator.withBinding(record, binding));
                     refreshMapMarkers.run();
-                    endLeaderSpawn(normalizedGuildId);
+                    roster.end(guild.id());
                     afterSpawned.accept(new LeaderService.LeaderSpawnResult(
                             true,
                             record.id(),
@@ -190,7 +192,7 @@ final class LeaderSpawnFlowCoordinator {
                     ));
                 },
                 throwable -> {
-                    endLeaderSpawn(normalizedGuildId);
+                    roster.end(guild.id());
                     afterSpawned.accept(new LeaderService.LeaderSpawnResult(
                             false,
                             record.id(),
@@ -208,11 +210,11 @@ final class LeaderSpawnFlowCoordinator {
             ai.epic.guilds.domain.LeaderRecord previous,
             LeaderRuntimePlatform.Binding previousBinding,
             LeaderRuntimePlatform.Binding replacementBinding,
-            String normalizedGuildId,
             Consumer<LeaderService.LeaderSpawnResult> afterSpawned,
             Runnable refreshMapMarkers,
             LeaderRuntimePlatform.Operation cleanupFailure
     ) {
+        String guildId = replacement.leader().guildId();
         LeaderRuntimePlatform.Operation removedReplacement = runtimePlatform.remove(replacement.leader());
         if (!removedReplacement.success()) {
             storageCoordinator.logFailure(
@@ -227,8 +229,9 @@ final class LeaderSpawnFlowCoordinator {
                             replacement.leader().id(), replacementBinding.actorId(), null)),
                     "persist replacement binding with previous cleanup pending",
                     ignored -> {
+                        roster.stored(LeaderRestoreCoordinator.withBinding(replacement.leader(), replacementBinding));
                         refreshMapMarkers.run();
-                        endLeaderSpawn(normalizedGuildId);
+                        roster.end(guildId);
                         afterSpawned.accept(new LeaderService.LeaderSpawnResult(
                                 false,
                                 replacement.leader().id(),
@@ -240,7 +243,7 @@ final class LeaderSpawnFlowCoordinator {
                         ));
                     },
                     throwable -> {
-                        endLeaderSpawn(normalizedGuildId);
+                        roster.end(guildId);
                         afterSpawned.accept(new LeaderService.LeaderSpawnResult(
                                 false, replacement.leader().id(), "leader_binding_storage_failed",
                                 "Previous cleanup and replacement binding persistence both failed.",
@@ -255,12 +258,13 @@ final class LeaderSpawnFlowCoordinator {
                         replacement.leader().id(), replacement.previousLeaders())),
                 "restore previous leader after EpicAI-Core cleanup failure",
                 ignored -> {
+                    rolledBack(replacement);
                     runtimeBindings.remove(replacement.leader().id());
                     if (previousBinding != null) {
                         runtimeBindings.bind(previous, previousBinding);
                     }
                     refreshMapMarkers.run();
-                    endLeaderSpawn(normalizedGuildId);
+                    roster.end(guildId);
                     afterSpawned.accept(new LeaderService.LeaderSpawnResult(
                             false,
                             previous.id(),
@@ -272,7 +276,7 @@ final class LeaderSpawnFlowCoordinator {
                     ));
                 },
                 throwable -> {
-                    endLeaderSpawn(normalizedGuildId);
+                    roster.end(guildId);
                     afterSpawned.accept(new LeaderService.LeaderSpawnResult(
                             false, replacement.leader().id(), "leader_rollback_failed",
                             "Could not restore the previous leader record after EpicAI-Core cleanup failed.",
@@ -281,11 +285,8 @@ final class LeaderSpawnFlowCoordinator {
         );
     }
 
-    private boolean beginLeaderSpawn(String guildId) {
-        return spawnTracker.begin(guildId);
-    }
-
-    private void endLeaderSpawn(String guildId) {
-        spawnTracker.end(guildId);
+    private void rolledBack(ai.epic.guilds.domain.LeaderReplacement replacement) {
+        roster.deleted(replacement.leader().id());
+        replacement.previousLeaders().forEach(roster::stored);
     }
 }

@@ -27,12 +27,14 @@ import java.util.logging.Logger;
  * {@link LeaderRuntimeBindings}, registered with {@link LeaderRoamingController}, and its actor id
  * persisted. Ensure is idempotent per owner key, so running this again never duplicates a
  * leader. A record whose world is not loaded, whose guild is no longer configured, or whose
- * ensure fails is reported unchanged. An unbound existing owner waits for its own Core rebound.
+ * ensure fails is reported unchanged. A leader whose removal began after its record was read is left
+ * out, so that it does not come back. An unbound existing owner waits for its own Core rebound.
  * A retry rechecks the durable row and updates the existing actor only. Configuration, full restore
  * and shutdown invalidate older storage callbacks before they can change live state.
  *
- * <p>Storage reads and writes go through {@link LeaderStorageCoordinator}; Core requests run on
- * the server thread where the storage result is adopted.
+ * <p>Storage reads and writes go through {@link LeaderStorageCoordinator}, and {@link LeaderRoster}
+ * takes over what they read and wrote; Core requests run on the server thread where the storage
+ * result is adopted.
  */
 final class LeaderRestoreCoordinator {
     private final Logger logger;
@@ -41,6 +43,7 @@ final class LeaderRestoreCoordinator {
     private final LeaderRuntimePlatform runtimePlatform;
     private final LeaderRuntimeBindings runtimeBindings;
     private final LeaderGuiTracker guiTracker;
+    private final LeaderRoster roster;
     private final Map<UUID, LeaderRecord> waiting = new HashMap<>();
     private long generation;
 
@@ -55,7 +58,8 @@ final class LeaderRestoreCoordinator {
             Function<LeaderRecord, Optional<WorldPosition>> anchorFor,
             LeaderRuntimePlatform runtimePlatform,
             LeaderRuntimeBindings runtimeBindings,
-            LeaderGuiTracker guiTracker
+            LeaderGuiTracker guiTracker,
+            LeaderRoster roster
     ) {
         this.logger = logger;
         this.roamingController = roamingController;
@@ -63,6 +67,7 @@ final class LeaderRestoreCoordinator {
         this.runtimePlatform = runtimePlatform;
         this.runtimeBindings = runtimeBindings;
         this.guiTracker = guiTracker;
+        this.roster = roster;
     }
 
     void restoreLeaders(
@@ -76,13 +81,18 @@ final class LeaderRestoreCoordinator {
             invalidate();
         }
         long requested = generation;
-        Consumer<Long> deleteLeader = id -> storageCoordinator.runStorage(repo -> repo.deleteLeader(id));
+        Consumer<Long> deleteLeader = id -> storageCoordinator.onMain(
+                storageCoordinator.runStorage(repo -> repo.deleteLeader(id)), "delete superseded guild leader",
+                ignored -> roster.deleted(id));
         BiConsumer<Long, LeaderRuntimePlatform.Binding> persistBinding = (id, binding) -> storageCoordinator
                 .runStorage(repo -> repo.updateLeaderRuntimeBinding(id, binding.actorId(), null));
         storageCoordinator.onMain(storageCoordinator.supplyStorage(GuildRepository::leaders), "restore guild leaders",
                 leaders -> {
+                    roster.read(leaders);
                     if (requested == generation) {
-                        afterRestored.accept(restore(leaders, catalog, missingOnly, deleteLeader, persistBinding));
+                        List<LeaderRecord> restored = restore(leaders, catalog, missingOnly, deleteLeader, persistBinding);
+                        restored.forEach(roster::stored);
+                        afterRestored.accept(restored);
                     } else {
                         superseded.run();
                     }
@@ -117,6 +127,9 @@ final class LeaderRestoreCoordinator {
         }
         List<LeaderRecord> restored = new ArrayList<>();
         for (LeaderRecord record : latestByGuild.values()) {
+            if (roster.underWay(record.guildId()).filter(LeaderRoster.Work.REMOVING::equals).isPresent()) {
+                continue;
+            }
             if (missingOnly && runtimeBindings.byLeaderId(record.id()).isPresent()) {
                 restored.add(record);
             } else {
@@ -200,7 +213,7 @@ final class LeaderRestoreCoordinator {
             return;
         }
         runtimePlatform.binding(current).filter(binding -> binding.actorId().equals(actor))
-                .ifPresent(binding -> restore(current, catalog, persistBinding, binding));
+                .ifPresent(binding -> roster.stored(restore(current, catalog, persistBinding, binding)));
     }
 
     static LeaderRecord withBinding(LeaderRecord record, LeaderRuntimePlatform.Binding binding) {

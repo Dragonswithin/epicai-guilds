@@ -53,7 +53,7 @@ public final class EpicAiGuildsServiceBundle {
             itemRekeyer.activate();
         }
         HelGuildsImportService importService = new HelGuildsImportService(plugin, repository, asyncRepository, mainThread,
-                clock, itemRekeyer);
+                clock, itemRekeyer, () -> leaderService.leadersAsync(ignored -> { }));
         AdminCommand adminCommand = new AdminCommand(plugin, leaderService, guildService, importService, messages);
         return new EpicAiGuildsServiceBundle(plugin, guildService, leaderService, buffService, adminCommand, guildCommand,
                 itemRekeyer);

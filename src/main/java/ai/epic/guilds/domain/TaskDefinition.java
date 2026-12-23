@@ -5,6 +5,12 @@ import org.bukkit.Material;
 import org.bukkit.entity.EntityType;
 import org.bukkit.potion.PotionType;
 
+/**
+ * One Guild Assignment a guild can give, as configured under {@code tasks} or generated from the
+ * guild's shop trades by {@code GuildConfigLoader}. {@link AssignmentSelector} draws from these, and
+ * a drawn one becomes the player's {@link ActiveAssignment}. Immutable. An empty set of materials,
+ * entities, biomes, enchantments or potions means that any of them counts.
+ */
 public record TaskDefinition(
         String id,
         TaskType type,
@@ -42,6 +48,17 @@ public record TaskDefinition(
         biomes = Set.copyOf(biomes);
         enchantments = Set.copyOf(enchantments);
         potions = Set.copyOf(potions);
+    }
+
+    /**
+     * Whether a member of this Guild Level can be given the Assignment. Open does not mean it will be
+     * drawn.
+     *
+     * @param guildLevel the member's Guild Level; anything below 1 counts as 1
+     * @return true when the level is high enough
+     */
+    public boolean openAt(int guildLevel) {
+        return minLevel <= Math.max(1, guildLevel);
     }
 
     public boolean matches(Material material) {

@@ -1,5 +1,13 @@
 package ai.epic.guilds.service;
 
+import static ai.epic.guilds.service.GuildLevelText.boostName;
+import static ai.epic.guilds.service.GuildLevelText.guildRank;
+import static ai.epic.guilds.service.GuildLevelText.passivePerkDetail;
+import static ai.epic.guilds.service.GuildLevelText.passivePerkName;
+import static ai.epic.guilds.service.GuildLevelText.prettyKey;
+import static ai.epic.guilds.service.GuildLevelText.roman;
+import static ai.epic.guilds.service.GuildLevelText.wholeOrDecimal;
+
 import ai.epic.guilds.api.GuildAssignmentSnapshot;
 import ai.epic.guilds.api.event.GuildAssignmentTurnInCommittedEvent;
 import ai.epic.guilds.api.event.GuildAssignmentTurnInEvent;
@@ -13,6 +21,7 @@ import ai.epic.guilds.config.MessageService;
 import ai.epic.guilds.domain.ActiveAssignment;
 import ai.epic.guilds.domain.AssignmentItemAmount;
 import ai.epic.guilds.domain.AssignmentSelector;
+import ai.epic.guilds.domain.AssignmentStatus;
 import ai.epic.guilds.domain.AssignmentStreak;
 import ai.epic.guilds.domain.BuffDefinition;
 import ai.epic.guilds.domain.BuffType;
@@ -22,6 +31,7 @@ import ai.epic.guilds.economy.ShopPricing;
 import ai.epic.guilds.domain.GuildDefinition;
 import ai.epic.guilds.domain.GuildRules;
 import ai.epic.guilds.domain.GuildShopClearResult;
+import ai.epic.guilds.domain.GuildShopListings;
 import ai.epic.guilds.domain.GuildWorkDefinition;
 import ai.epic.guilds.domain.GuildWorkPerk;
 import ai.epic.guilds.domain.GuildWorkPerkType;
@@ -35,6 +45,7 @@ import ai.epic.guilds.domain.KitDefinition;
 import ai.epic.guilds.domain.LeaderRecord;
 import ai.epic.guilds.domain.Leveling;
 import ai.epic.guilds.domain.PlayerGuildState;
+import ai.epic.guilds.domain.PlayerRecovery;
 import ai.epic.guilds.domain.PotionStockEntry;
 import ai.epic.guilds.domain.TaskDefinition;
 import ai.epic.guilds.domain.TaskType;
@@ -259,6 +270,7 @@ public final class GuildService {
     private final Set<UUID> kitPackageUnpackQuarantined = new HashSet<>();
     private final Map<UUID, List<PlayerDataWaiter>> hydrationWaiters = new HashMap<>();
     private final Set<UUID> assignmentRefreshInProgress = new HashSet<>();
+    private final Set<NoOpenAssignment> loggedNoOpenAssignments = new HashSet<>();
     private final Set<UUID> preferenceMutationInProgress = new HashSet<>();
     private final Set<UUID> trustedStockOperationsInProgress = new HashSet<>();
     private final PlayerMutationGate membershipMutationGate = new PlayerMutationGate();
@@ -325,6 +337,7 @@ public final class GuildService {
 
     public void setCatalog(GuildCatalog catalog) {
         this.catalog = catalog;
+        loggedNoOpenAssignments.clear();
         workPlacementCache.clear();
         if (taskScoreboards != null) {
             taskScoreboards.setCatalog(catalog);
@@ -579,10 +592,7 @@ public final class GuildService {
                 && assignmentStreakCache.containsKey(playerUuid);
         if (!asyncMode()
                 || cacheReady
-                || paidMembershipQuarantined.contains(playerUuid)
-                || assignmentTurnInQuarantined.contains(playerUuid)
-                || atomicBenefitQuarantined.contains(playerUuid)
-                || kitPackageUnpackQuarantined.contains(playerUuid)
+                || pausedRecovery(playerUuid) != null
                 || provisionalKitPackageUnpackOperations.containsKey(playerUuid)
                 || membershipMutationGate.isActive(playerUuid)) {
             return;
@@ -3727,11 +3737,7 @@ public final class GuildService {
                 )
         );
 
-        List<String> statusLore = new ArrayList<>();
-        statusLore.add("Rank: " + guildRank(guild, state.level()));
-        statusLore.add("Guild XP: " + state.xp());
-        int nextLevelXp = Leveling.xpForNextLevel(guild.levelThresholds(), state.xp());
-        statusLore.add(nextLevelXp == 0 ? "Max Guild Level reached." : nextLevelXp + " Guild XP to next Guild Level.");
+        List<String> statusLore = progressionStatusLore(guild, state.xp(), state.level(), true);
         inventory.setItem(4, menuItem(guild.displayMaterial(), guild.name() + " Guild", statusLore));
         setPlayerMenuItem(inventory, holder, 0, PlayerGuildMenuHolder.Action.STATUS_CHAT, Material.SPYGLASS, "Status in Chat", List.of(
                 "Prints your full Guild status in chat."
@@ -3745,9 +3751,8 @@ public final class GuildService {
 
         addBoostMenuItems(inventory, holder, guild, state, boostUses);
 
-        List<KitDefinition> unlockedKits = guild.kits().values().stream()
+        List<KitDefinition> unlockedKits = guild.kitsByLevel().stream()
                 .filter(kit -> state.level() >= kit.requiredLevel())
-                .sorted(Comparator.comparingInt(KitDefinition::requiredLevel).thenComparing(KitDefinition::id))
                 .toList();
         if (unlockedKits.isEmpty()) {
             inventory.setItem(22, menuItem(Material.GRAY_BUNDLE, "No Kits Available", List.of(
@@ -3889,13 +3894,6 @@ public final class GuildService {
                 .toList();
     }
 
-    private List<BuffDefinition> buffsAtLevel(GuildDefinition guild, int level, BuffType type) {
-        return guild.buffs().stream()
-                .filter(buff -> buff.type() == type && buff.level() == level)
-                .sorted(Comparator.comparing(BuffDefinition::key))
-                .toList();
-    }
-
     private List<String> boostLore(BuffDefinition boost, int remaining) {
         List<String> lore = new ArrayList<>();
         lore.add(remaining > 0 ? "Ready" : "No uses left today");
@@ -3903,10 +3901,6 @@ public final class GuildService {
         lore.add("Uses today: " + remaining + "/" + boost.usesPerDay());
         lore.add(remaining > 0 ? "Click to activate." : "Uses reset tomorrow.");
         return lore;
-    }
-
-    private String boostName(BuffDefinition boost) {
-        return titleCase(boost.key()) + " Boost " + roman(boost.amplifier() + 1);
     }
 
     private ItemStack boostMenuItem(BuffDefinition boost, int remaining) {
@@ -3940,12 +3934,8 @@ public final class GuildService {
         ));
     }
 
-    private String passivePerkName(BuffDefinition perk) {
-        return titleCase(perk.key()) + " Passive Perk";
-    }
-
     private ItemStack progressionBoostItem(GuildDefinition guild, int level, String status, boolean unlocked) {
-        List<BuffDefinition> boosts = buffsAtLevel(guild, level, BuffType.POTION);
+        List<BuffDefinition> boosts = guild.buffsAtLevel(level, BuffType.POTION);
         String label = boosts.size() == 1 ? "Boost" : "Boosts";
         List<String> lore = new ArrayList<>();
         lore.add(status);
@@ -3955,7 +3945,7 @@ public final class GuildService {
             return menuItem(Material.GRAY_STAINED_GLASS_PANE, "Guild Level " + roman(level) + " " + label, lore);
         } else {
             boosts.stream()
-                    .map(this::progressionBoostSummary)
+                    .map(GuildLevelText::boostSummary)
                     .forEach(summary -> lore.add("- " + summary));
         }
         ItemStack item = menuItem(Material.POTION, "Guild Level " + roman(level) + " " + label, lore);
@@ -3965,7 +3955,7 @@ public final class GuildService {
     }
 
     private ItemStack progressionPassivePerkItem(GuildDefinition guild, int level, String status, boolean unlocked) {
-        List<BuffDefinition> passivePerks = buffsAtLevel(guild, level, BuffType.EVENT);
+        List<BuffDefinition> passivePerks = guild.buffsAtLevel(level, BuffType.EVENT);
         String label = passivePerks.size() == 1 ? "Passive Perk" : "Passive Perks";
         List<String> lore = new ArrayList<>();
         lore.add(status);
@@ -3975,7 +3965,7 @@ public final class GuildService {
             return menuItem(Material.GRAY_STAINED_GLASS_PANE, "Guild Level " + roman(level) + " " + label, lore);
         } else {
             passivePerks.stream()
-                    .map(this::progressionPassivePerkSummary)
+                    .map(GuildLevelText::passivePerkSummary)
                     .forEach(summary -> lore.add("- " + summary));
         }
         ItemStack item = menuItem(Material.NETHER_STAR, "Guild Level " + roman(level) + " " + label, lore);
@@ -4022,62 +4012,6 @@ public final class GuildService {
         return (active ? "Enabled - " : "Disabled - ") + label;
     }
 
-    private String progressionBoostSummary(BuffDefinition boost) {
-        return boostName(boost) + " - Duration: " + TimeFormatter.concise(boost.duration())
-                + ", Daily Uses: " + boost.usesPerDay();
-    }
-
-    private String progressionPassivePerkSummary(BuffDefinition perk) {
-        String detail = passivePerkDetail(perk.key(), perk.value());
-        return detail.isBlank() ? titleCase(perk.key()) : titleCase(perk.key()) + " - " + detail;
-    }
-
-    private String passivePerkDetail(String key, double value) {
-        return switch (key.toLowerCase(Locale.ROOT)) {
-            case "adventuring_stamina" -> percent(value) + " combat/sprint exhaustion reduction";
-            case "alchemical_tolerance" -> percent(value) + " alchemical damage reduction";
-            case "animal_bond" -> percent(value) + " tamed animal damage reduction";
-            case "blast_padding" -> percent(value) + " explosion damage reduction";
-            case "building_stamina" -> percent(value) + " build movement exhaustion reduction";
-            case "cave_hardened" -> percent(value) + " underground hazard damage reduction";
-            case "crop_renewal" -> "replants mature crops using inventory seeds";
-            case "culinary_magic" -> percent(value) + " enchanted food chance";
-            case "enchanting_xp_refund" -> percent(value) + " enchanting XP bottle refund";
-            case "engineering_stamina" -> percent(value) + " redstone work exhaustion reduction";
-            case "farming_stamina" -> percent(value) + " farming exhaustion reduction";
-            case "harvest_bounty" -> percent(value) + " mature crop bonus drop chance";
-            case "logging_stamina" -> percent(value) + " logging exhaustion reduction";
-            case "mining_stamina" -> percent(value) + " mining exhaustion reduction";
-            case "mount_endurance" -> percent(value) + " mount damage reduction";
-            case "no_crop_trample" -> "prevents farmland trampling";
-            case "ocean_veteran" -> percent(value) + " ocean damage reduction";
-            case "potion_mastery" -> percent(value) + " extra brewed potion chance";
-            case "precision_disassembly" -> "no tool durability loss on redstone components";
-            case "reduce_fall_damage" -> percent(value) + " fall damage reduction";
-            case "relic_mining" -> "mine approved relic blocks";
-            case "scaffold_safety" -> percent(value) + " scaffolding fall damage reduction";
-            case "scholarly_ward" -> percent(value) + " magic/projectile damage reduction";
-            case "survivor_instinct" -> percent(value) + " low-health hostile damage reduction";
-            case "swimming_stamina" -> percent(value) + " swimming exhaustion reduction";
-            case "timber_harvest" -> "up to " + wholeOrDecimal(value) + " natural tree logs";
-            case "well_fed" -> percent(value) + " saturation effect chance";
-            case "woodland_camouflage" -> wholeOrDecimal(value) + "s invisibility in wooded biomes";
-            case "woodland_footing" -> percent(value) + " woodland hazard protection";
-            default -> value > 0D ? wholeOrDecimal(value) : "";
-        };
-    }
-
-    private String percent(double value) {
-        return wholeOrDecimal(value * 100D) + "%";
-    }
-
-    private String wholeOrDecimal(double value) {
-        if (Math.abs(value - Math.rint(value)) < 0.000001D) {
-            return String.valueOf((long) Math.rint(value));
-        }
-        return String.format(Locale.ROOT, "%.1f", value);
-    }
-
     public void handleLeaderInteraction(Player player, String guildId) {
         GuildDefinition guild = catalog.guild(guildId).orElse(null);
         if (guild == null) {
@@ -4091,8 +4025,9 @@ public final class GuildService {
             switch (decision) {
                 case JOIN_NEW -> openVisitorMenu(player, guild);
                 case SAME_GUILD -> {
-                    ensureAssignments(player, guild, true);
-                    openMemberMenu(player, guild, data.assignments());
+                    boolean current = ensureAssignments(player, guild, true);
+                    // A set that has run out and that nothing can replace is not counted as active.
+                    openMemberMenu(player, guild, current ? data.assignments() : List.of());
                 }
                 case OTHER_GUILD -> openSwitchMenu(player, guild, state);
             }
@@ -4119,11 +4054,10 @@ public final class GuildService {
     }
 
     private void openMemberMenu(Player player, GuildDefinition guild, List<ActiveAssignment> assignments) {
-        List<ActiveAssignment> completedAssignments = assignments.stream()
-                .filter(ActiveAssignment::complete)
-                .filter(assignment -> !assignment.turnedIn())
-                .filter(assignment -> !assignment.expired(now()))
-                .toList();
+        Instant now = now();
+        long readyAssignments = assignments.stream()
+                .filter(assignment -> AssignmentStatus.of(assignment, now) == AssignmentStatus.READY)
+                .count();
         GuildMenuHolder holder = new GuildMenuHolder(guild.id());
         Inventory inventory = Bukkit.createInventory(holder, 27, guild.name() + " Guildmaster");
         holder.setInventory(inventory);
@@ -4131,7 +4065,7 @@ public final class GuildService {
                 "Click to view Guild Level and Guild XP."
         ));
         setMenuItem(inventory, holder, 10, GuildMenuHolder.Action.TURN_IN, Material.HOPPER, "Turn In Assignments", List.of(
-                completedAssignments.size() + " completed assignment(s) ready."
+                readyAssignments + " completed assignment(s) ready."
         ));
         setMenuItem(inventory, holder, 12, GuildMenuHolder.Action.SHOP, Material.CHEST, "Open Guild Shop", List.of(
                 "Browse member prices."
@@ -5997,23 +5931,19 @@ public final class GuildService {
                 messages.send(player, "unknown-guild");
                 return;
             }
-            int toNext = Leveling.xpForNextLevel(guild.levelThresholds(), state.xp());
-            int currentProgress = Leveling.xpIntoCurrentLevel(guild.levelThresholds(), state.xp());
-            int currentLevelThreshold = guild.levelThresholds().getOrDefault(state.level(), 0);
-            int nextLevelThreshold = guild.levelThresholds().getOrDefault(state.level() + 1, currentLevelThreshold);
-            int levelSpan = Math.max(0, nextLevelThreshold - currentLevelThreshold);
+            Leveling.Progress progress = Leveling.progress(guild.levelThresholds(), state.xp(), state.level());
             player.sendMessage(Component.text("Guild: ", NamedTextColor.GOLD)
                     .append(Component.text(guild.name() + " Guild", NamedTextColor.WHITE)));
             player.sendMessage(Component.text("Rank: ", NamedTextColor.GOLD)
                     .append(Component.text(guildRank(guild, state.level()) + " (" + state.xp() + " Guild XP)", NamedTextColor.WHITE)));
-            if (toNext == 0) {
+            if (progress.maxLevelReached()) {
                 player.sendMessage(Component.text("Progress: ", NamedTextColor.GOLD)
                         .append(Component.text("max Guild Level reached", NamedTextColor.WHITE)));
             } else {
                 player.sendMessage(Component.text("Progress: ", NamedTextColor.GOLD)
-                        .append(Component.text(currentProgress + "/" + levelSpan + " Guild XP in " + guildRank(guild, state.level()), NamedTextColor.WHITE)));
+                        .append(Component.text(progress.xpIntoLevel() + "/" + progress.levelSpanXp() + " Guild XP in " + guildRank(guild, state.level()), NamedTextColor.WHITE)));
                 player.sendMessage(Component.text("Next Rank: ", NamedTextColor.GOLD)
-                        .append(Component.text(toNext + " Guild XP needed", NamedTextColor.WHITE)));
+                        .append(Component.text(progress.xpToNextLevel() + " Guild XP needed", NamedTextColor.WHITE)));
             }
         });
     }
@@ -6660,16 +6590,14 @@ public final class GuildService {
                 return;
             }
             player.sendMessage(Component.text("Guild kits:", NamedTextColor.GOLD));
-            guild.kits().values().stream()
-                    .sorted(Comparator.comparingInt(KitDefinition::requiredLevel).thenComparing(KitDefinition::id))
-                    .forEach(kit -> {
-                        Instant lastClaim = data.kitCooldowns().get(kit.id());
-                        Duration remaining = KitCooldown.remaining(lastClaim, kit.cooldown(), now());
-                        String status = state.level() < kit.requiredLevel()
-                                ? "locked until level " + roman(kit.requiredLevel())
-                                : remaining.isZero() ? "ready" : "cooldown " + TimeFormatter.concise(remaining);
-                        player.sendMessage(Component.text("- " + kit.id() + ": " + kit.name() + " (" + status + ")", NamedTextColor.WHITE));
-                    });
+            guild.kitsByLevel().forEach(kit -> {
+                Instant lastClaim = data.kitCooldowns().get(kit.id());
+                Duration remaining = KitCooldown.remaining(lastClaim, kit.cooldown(), now());
+                String status = state.level() < kit.requiredLevel()
+                        ? "locked until level " + roman(kit.requiredLevel())
+                        : remaining.isZero() ? "ready" : "cooldown " + TimeFormatter.concise(remaining);
+                player.sendMessage(Component.text("- " + kit.id() + ": " + kit.name() + " (" + status + ")", NamedTextColor.WHITE));
+            });
         });
     }
 
@@ -6682,10 +6610,7 @@ public final class GuildService {
         if (guild == null) {
             return List.of();
         }
-        return guild.kits().values().stream()
-                .sorted(Comparator.comparingInt(KitDefinition::requiredLevel).thenComparing(KitDefinition::id))
-                .map(KitDefinition::id)
-                .toList();
+        return guild.kitsByLevel().stream().map(KitDefinition::id).toList();
     }
 
     public void openGuildProgression(Player player, String guildId) {
@@ -6707,9 +6632,7 @@ public final class GuildService {
             List<String> statusLore = progressionStatusLore(guild, progressionXp, displayLevel, member);
             inventory.setItem(4, menuItem(guild.displayMaterial(), guild.name() + " Progression", statusLore));
 
-            List<KitDefinition> kits = guild.kits().values().stream()
-                    .sorted(Comparator.comparingInt(KitDefinition::requiredLevel).thenComparing(KitDefinition::id))
-                    .toList();
+            List<KitDefinition> kits = guild.kitsByLevel();
             for (int index = 0; index < kits.size(); index++) {
                 if (index >= PROGRESSION_KIT_SLOTS.length) {
                     break;
@@ -8521,28 +8444,6 @@ public final class GuildService {
         return formatQuantity(item.amount(), item.material()) + suffix;
     }
 
-    private String prettyKey(String key) {
-        return key.toLowerCase(Locale.ROOT).replace('_', ' ');
-    }
-
-    private String titleCase(String key) {
-        String[] words = prettyKey(key).split(" ");
-        StringBuilder builder = new StringBuilder();
-        for (String word : words) {
-            if (word.isBlank()) {
-                continue;
-            }
-            if (!builder.isEmpty()) {
-                builder.append(' ');
-            }
-            builder.append(Character.toUpperCase(word.charAt(0)));
-            if (word.length() > 1) {
-                builder.append(word.substring(1));
-            }
-        }
-        return builder.toString();
-    }
-
     private static String passivePerkPreferenceKey(String guildId, String perkKey) {
         return normalizePreferenceKey(guildId) + ":" + normalizePreferenceKey(perkKey);
     }
@@ -8630,6 +8531,53 @@ public final class GuildService {
                 false,
                 afterChanged
         );
+    }
+
+    /**
+     * What {@link #adminSetProgress} would store for a player whose data is loaded, or why it would
+     * refuse, by the same rules. It only looks. Server thread.
+     *
+     * @param playerUuid the player; {@code not_loaded} when their data is not in memory
+     * @param xp the Guild XP to set
+     */
+    public TrustedResult<GuildXpChange> previewAdminProgress(UUID playerUuid, int xp) {
+        TrustedResult<GuildDefinition> possible = previewMemberChange(playerUuid);
+        return possible.success()
+                ? guildXpChange(stateCache.get(playerUuid), ignored -> Math.max(0, xp))
+                : TrustedResult.fail(possible.code(), possible.message());
+    }
+
+    /**
+     * Whether an administrator's change to this player's Guild XP or Assignment set can start now, or
+     * why {@link #adminSetProgress}, {@link #adminResetProgress}, {@link #rerollAssignments} and
+     * {@link #clearAssignments} would refuse it. A reroll also needs something to draw, which
+     * {@link #previewReroll} says. It only looks. Server thread.
+     *
+     * @param playerUuid the player; {@code not_loaded} when not all of their data is in memory
+     * @return the player's guild, or the refusal
+     */
+    public TrustedResult<GuildDefinition> previewMemberChange(UUID playerUuid) {
+        TrustedResult<GuildDefinition> refusal = playerMutationRefusal(playerUuid);
+        if (refusal != null) {
+            return refusal;
+        }
+        return playerDataLoaded(playerUuid)
+                ? configuredGuild(stateCache.get(playerUuid))
+                : TrustedResult.fail("not_loaded", "The player's guild data is not loaded.");
+    }
+
+    /**
+     * The Assignments that {@link #rerollAssignments} would draw from for a player whose data is
+     * loaded, or why it would refuse, by the same rules. It only looks. Server thread.
+     *
+     * @param playerUuid the player; {@code not_loaded} when not all of their data is in memory
+     * @return at least one Assignment, or the refusal
+     */
+    public TrustedResult<List<TaskDefinition>> previewReroll(UUID playerUuid) {
+        TrustedResult<GuildDefinition> possible = previewMemberChange(playerUuid);
+        return possible.success()
+                ? drawableAssignments(possible.value(), stateCache.get(playerUuid))
+                : TrustedResult.fail(possible.code(), possible.message());
     }
 
     public void adminAddProgress(Player player, int xp) {
@@ -9191,21 +9139,9 @@ public final class GuildService {
             GuildXpMutationPreflight preflight,
             Consumer<TrustedResult<PlayerGuildState>> afterChanged
     ) {
-        if (provisionalKitPackageUnpackOperations.containsKey(playerUuid)) {
-            afterChanged.accept(TrustedResult.fail(
-                    "reconnect_required",
-                    "Reconnect before another guild mutation so the Kit-package receipt can settle."
-            ));
-            return;
-        }
-        if (playerMutationRecoveryBlocked(playerUuid)) {
-            afterChanged.accept(TrustedResult.fail(
-                    "recovery_required", "Player guild state is awaiting recovery."));
-            return;
-        }
-        if (!tryBeginBufferedPlayerMutation(playerUuid)) {
-            afterChanged.accept(TrustedResult.fail(
-                    "mutation_in_progress", "Another guild change is already in progress."));
+        TrustedResult<PlayerGuildState> refusal = playerMutationRefusal(playerUuid);
+        if (refusal != null || !tryBeginBufferedPlayerMutation(playerUuid)) {
+            afterChanged.accept(refusal != null ? refusal : playerMutationInProgress());
             return;
         }
         trustedMember(playerUuid, loaded -> {
@@ -9216,29 +9152,14 @@ public final class GuildService {
             }
 
             PlayerGuildState state = loaded.value();
-            if (!state.hasGuild()) {
+            TrustedResult<GuildXpChange> change = guildXpChange(state, targetXp);
+            if (!change.success()) {
                 releaseBufferedPlayerMutation(playerUuid, null, true);
-                afterChanged.accept(TrustedResult.fail("no_guild", "Player is not in a guild."));
+                afterChanged.accept(TrustedResult.fail(change.code(), change.message()));
                 return;
             }
-            GuildDefinition guild = guild(state.guildId());
-            if (guild == null) {
-                releaseBufferedPlayerMutation(playerUuid, null, true);
-                afterChanged.accept(TrustedResult.fail(
-                        "unknown_guild", "Stored guild is not in the current catalog."));
-                return;
-            }
-
-            int newXp;
-            try {
-                newXp = clampGuildXp(targetXp.apply(state));
-            } catch (RuntimeException ex) {
-                releaseBufferedPlayerMutation(playerUuid, null, true);
-                afterChanged.accept(TrustedResult.fail(
-                        "invalid_progress", "Could not calculate the requested Guild XP."));
-                return;
-            }
-            int newLevel = Leveling.levelForXp(guild.levelThresholds(), newXp);
+            int newXp = change.value().newXp();
+            int newLevel = change.value().newLevel();
             if (preflight != null) {
                 boolean allowed;
                 try {
@@ -9498,11 +9419,69 @@ public final class GuildService {
         }
     }
 
+    /**
+     * Why no change of a player's stored progress or Assignment set can start now, or null when one
+     * can. It only looks. {@link #tryBeginBufferedPlayerMutation} then takes the player.
+     */
+    private <T> TrustedResult<T> playerMutationRefusal(UUID playerUuid) {
+        if (provisionalKitPackageUnpackOperations.containsKey(playerUuid)) {
+            return TrustedResult.fail(
+                    "reconnect_required",
+                    "Reconnect before another guild mutation so the Kit-package receipt can settle."
+            );
+        }
+        if (playerMutationRecoveryBlocked(playerUuid)) {
+            return TrustedResult.fail("recovery_required", "Player guild state is awaiting recovery.");
+        }
+        return membershipMutationGate.isActive(playerUuid) ? playerMutationInProgress() : null;
+    }
+
+    private static <T> TrustedResult<T> playerMutationInProgress() {
+        return TrustedResult.fail("mutation_in_progress", "Another guild change is already in progress.");
+    }
+
+    /** The guild that a player's stored progress and Assignments belong to, or why they cannot be changed. */
+    private TrustedResult<GuildDefinition> configuredGuild(PlayerGuildState state) {
+        if (!state.hasGuild()) {
+            return TrustedResult.fail("no_guild", "Player is not in a guild.");
+        }
+        GuildDefinition guild = guild(state.guildId());
+        return guild == null
+                ? TrustedResult.fail("unknown_guild", "Stored guild is not in the current catalog.")
+                : TrustedResult.ok("ok", "Found the player's guild.", guild);
+    }
+
+    /**
+     * The Assignments that a member's set is drawn from, or why no new set can replace the old one.
+     * The Guild Shop's stock never empties a draw, so the Guild Level is the only reason.
+     */
+    private static TrustedResult<List<TaskDefinition>> drawableAssignments(GuildDefinition guild, PlayerGuildState member) {
+        return NoOpenAssignment.at(guild, member.level())
+                .map(nothing -> TrustedResult.<List<TaskDefinition>>fail(NoOpenAssignment.CODE,
+                        nothing.so("the plugin cannot draw a set and changed nothing")))
+                .orElseGet(() -> TrustedResult.ok("ok", "Found the open Assignments.",
+                        AssignmentSelector.openAt(guild.tasks(), member.level())));
+    }
+
+    /** What a change of Guild XP stores for this player, or why there is nothing to change. */
+    private TrustedResult<GuildXpChange> guildXpChange(PlayerGuildState state, Function<PlayerGuildState, Integer> targetXp) {
+        TrustedResult<GuildDefinition> membership = configuredGuild(state);
+        if (!membership.success()) {
+            return TrustedResult.fail(membership.code(), membership.message());
+        }
+        GuildDefinition guild = membership.value();
+        int newXp;
+        try {
+            newXp = clampGuildXp(targetXp.apply(state));
+        } catch (RuntimeException ex) {
+            return TrustedResult.fail("invalid_progress", "Could not calculate the requested Guild XP.");
+        }
+        return TrustedResult.ok("ok", "Calculated the Guild XP change.",
+                new GuildXpChange(state, guild, newXp, Leveling.levelForXp(guild.levelThresholds(), newXp)));
+    }
+
     private boolean playerMutationRecoveryBlocked(UUID playerUuid) {
-        return paidMembershipQuarantined.contains(playerUuid)
-                || assignmentTurnInQuarantined.contains(playerUuid)
-                || atomicBenefitQuarantined.contains(playerUuid)
-                || kitPackageUnpackQuarantined.contains(playerUuid)
+        return pausedRecovery(playerUuid) != null
                 || provisionalKitPackageUnpackOperations.containsKey(playerUuid)
                 || pendingAssignmentProgressRecoveries.containsKey(playerUuid)
                 || hydrationGate.isActive(playerUuid);
@@ -9514,39 +9493,27 @@ public final class GuildService {
 
     private void beginAssignmentSetMutation(
             UUID playerUuid,
-            boolean replace,
+            AssignmentSetChange change,
             Consumer<TrustedResult<List<ActiveAssignment>>> afterChanged
     ) {
         beginAssignmentSetMutation(
-                UUID.randomUUID(), null, playerUuid, replace, afterChanged);
+                UUID.randomUUID(), null, playerUuid, change, afterChanged);
     }
 
     private void beginAssignmentSetMutation(
             UUID operationId,
             String callerFingerprint,
             UUID playerUuid,
-            boolean replace,
+            AssignmentSetChange change,
             Consumer<TrustedResult<List<ActiveAssignment>>> afterChanged
     ) {
         if (playerUuid == null) {
             afterChanged.accept(TrustedResult.fail("invalid_player", "Player UUID cannot be null."));
             return;
         }
-        if (provisionalKitPackageUnpackOperations.containsKey(playerUuid)) {
-            afterChanged.accept(TrustedResult.fail(
-                    "reconnect_required",
-                    "Reconnect before another guild mutation so the Kit-package receipt can settle."
-            ));
-            return;
-        }
-        if (playerMutationRecoveryBlocked(playerUuid)) {
-            afterChanged.accept(TrustedResult.fail(
-                    "recovery_required", "Player guild state is awaiting recovery."));
-            return;
-        }
-        if (!tryBeginBufferedPlayerMutation(playerUuid)) {
-            afterChanged.accept(TrustedResult.fail(
-                    "mutation_in_progress", "Another guild change is already in progress."));
+        TrustedResult<List<ActiveAssignment>> refusal = playerMutationRefusal(playerUuid);
+        if (refusal != null || !tryBeginBufferedPlayerMutation(playerUuid)) {
+            afterChanged.accept(refusal != null ? refusal : playerMutationInProgress());
             return;
         }
         trustedMember(playerUuid, loaded -> {
@@ -9557,21 +9524,16 @@ public final class GuildService {
             }
 
             PlayerGuildState state = loaded.value();
-            if (!state.hasGuild()) {
+            TrustedResult<GuildDefinition> membership = configuredGuild(state);
+            if (!membership.success()) {
                 releaseBufferedPlayerMutation(playerUuid, null, true);
-                afterChanged.accept(TrustedResult.fail("no_guild", "Player is not in a guild."));
+                afterChanged.accept(TrustedResult.fail(membership.code(), membership.message()));
                 return;
             }
-            GuildDefinition guild = guild(state.guildId());
-            if (guild == null) {
-                releaseBufferedPlayerMutation(playerUuid, null, true);
-                afterChanged.accept(TrustedResult.fail(
-                        "unknown_guild", "Stored guild is not in the current catalog."));
-                return;
-            }
+            GuildDefinition guild = membership.value();
 
             Instant occurredAt = now();
-            if (!replace) {
+            if (change == AssignmentSetChange.CLEAR) {
                 PlayerStateMutation mutation = PlayerStateMutation.clearAssignments(
                         operationId,
                         playerUuid,
@@ -9589,6 +9551,13 @@ public final class GuildService {
                         throwable -> failAssignmentSetMutation(
                                 playerUuid, "clear Assignments", throwable, afterChanged)
                 );
+                return;
+            }
+
+            TrustedResult<List<TaskDefinition>> drawable = drawableAssignments(guild, state);
+            if (!drawable.success()) {
+                releaseBufferedPlayerMutation(playerUuid, null, true);
+                afterChanged.accept(TrustedResult.fail(drawable.code(), drawable.message()));
                 return;
             }
 
@@ -9862,20 +9831,46 @@ public final class GuildService {
         return catalog == null ? Optional.empty() : catalog.guild(guildId).map(ShopPriceReport::work);
     }
 
+    /** As {@link #adminClearAllShopStock(GuildShopListings, Consumer)}, whatever the shops have in stock. */
     public void adminClearAllShopStock(
             Consumer<TrustedResult<GuildShopClearResult>> afterCleared
     ) {
+        adminClearAllShopStock(null, afterCleared);
+    }
+
+    /**
+     * Deletes the stock of every Guild Shop, unless a purchase has some of it reserved. Looking and
+     * deleting are one turn of the storage thread, the only one that writes stock, so nothing comes
+     * between them.
+     *
+     * @param seen what somebody agreed to lose: when a shop has more or fewer listings by now, nothing
+     *     is deleted. How many items a listing has is not compared. Null deletes whatever is there
+     * @param afterCleared receives how many rows were deleted, or why none was
+     */
+    public void adminClearAllShopStock(
+            GuildShopListings seen,
+            Consumer<TrustedResult<GuildShopClearResult>> afterCleared
+    ) {
         onMainTrusted(
-                supplyStorage(repo -> repo.mutateGuildShopStock(
-                        GuildRepository.ShopStockBatchAction.CLEAR_ALL,
-                        null,
-                        List.of(),
-                        List.of(),
-                        now()
-                )),
+                supplyStorage(repo -> {
+                    GuildShopListings found = repo.shopListings();
+                    if (found.clearRefusal() != null) {
+                        return TrustedResult.<GuildShopClearResult>fail("purchase_unsettled", found.clearRefusal());
+                    }
+                    if (seen != null && !seen.equals(found)) {
+                        return TrustedResult.<GuildShopClearResult>fail("stock_changed",
+                                "A Guild Shop has more or fewer listings by now, so nothing was deleted.");
+                    }
+                    return TrustedResult.ok("ok", "Cleared Guild Shop stock.", repo.mutateGuildShopStock(
+                            GuildRepository.ShopStockBatchAction.CLEAR_ALL,
+                            null,
+                            List.of(),
+                            List.of(),
+                            now()
+                    ).cleared());
+                }),
                 "clear guild shop stock",
-                result -> afterCleared.accept(TrustedResult.ok(
-                        "ok", "Cleared Guild Shop stock.", result.cleared())),
+                afterCleared,
                 afterCleared
         );
     }
@@ -10359,7 +10354,7 @@ public final class GuildService {
     }
 
     public void trustedRerollAssignments(UUID playerUuid, Consumer<TrustedResult<List<ActiveAssignment>>> afterRerolled) {
-        beginAssignmentSetMutation(playerUuid, true, afterRerolled);
+        beginAssignmentSetMutation(playerUuid, AssignmentSetChange.REPLACE, afterRerolled);
     }
 
     public void trustedRerollAssignments(
@@ -10368,11 +10363,11 @@ public final class GuildService {
             Consumer<TrustedResult<List<ActiveAssignment>>> afterRerolled
     ) {
         trustedAssignmentSetOperation(
-                operationId, playerUuid, true, afterRerolled);
+                operationId, playerUuid, AssignmentSetChange.REPLACE, afterRerolled);
     }
 
     public void trustedClearAssignments(UUID playerUuid, Consumer<TrustedResult<List<ActiveAssignment>>> afterCleared) {
-        beginAssignmentSetMutation(playerUuid, false, afterCleared);
+        beginAssignmentSetMutation(playerUuid, AssignmentSetChange.CLEAR, afterCleared);
     }
 
     public void trustedClearAssignments(
@@ -10381,13 +10376,13 @@ public final class GuildService {
             Consumer<TrustedResult<List<ActiveAssignment>>> afterCleared
     ) {
         trustedAssignmentSetOperation(
-                operationId, playerUuid, false, afterCleared);
+                operationId, playerUuid, AssignmentSetChange.CLEAR, afterCleared);
     }
 
     private void trustedAssignmentSetOperation(
             UUID operationId,
             UUID playerUuid,
-            boolean replace,
+            AssignmentSetChange change,
             Consumer<TrustedResult<List<ActiveAssignment>>> completion
     ) {
         if (operationId == null || playerUuid == null) {
@@ -10400,14 +10395,14 @@ public final class GuildService {
             return;
         }
         String fingerprint = TrustedMutationFingerprint.assignmentSet(
-                replace ? "reroll" : "clear", playerUuid);
+                change == AssignmentSetChange.CLEAR ? "clear" : "reroll", playerUuid);
         resolveCallerOperation(
                 supplyStorage(repo -> repo.lookupPlayerStateCallerOperation(
                         operationId, fingerprint)),
                 "look up trusted Assignment-set operation",
                 this::replayedAssignmentSetResult,
                 () -> beginAssignmentSetMutation(
-                        operationId, fingerprint, playerUuid, replace, completion),
+                        operationId, fingerprint, playerUuid, change, completion),
                 completion
         );
     }
@@ -11656,7 +11651,9 @@ public final class GuildService {
         if (expectedPaidOperationId != null && settlePaidInSession) {
             settleCommittedPaidMembershipInSession(player, expectedPaidOperationId);
         }
-        sendAssignmentNotice(player, "assignment-issued", result.assignments());
+        if (!result.assignments().isEmpty()) {
+            sendAssignmentNotice(player, "assignment-issued", result.assignments());
+        }
         openMemberMenuIfOnline(player, targetGuild, result.assignments());
         messages.send(player, action == MembershipMutation.Action.JOIN ? "join-success" : "switch-success",
                 Map.of("guild", targetGuild.name()));
@@ -12040,6 +12037,10 @@ public final class GuildService {
         assignmentCache.put(playerUuid, result.assignments());
         kitCooldownCache.put(playerUuid, new HashMap<>(result.kitCooldowns()));
         assignmentStreakCache.put(playerUuid, result.assignmentStreak());
+        GuildDefinition guild = guild(state.guildId());
+        if (guild != null && result.assignments().isEmpty()) {
+            NoOpenAssignment.at(guild, state.level()).ifPresent(this::logNoOpenAssignment);
+        }
         if (sameConnectedPlayer(player)) {
             updateGuildIdentityDisplay(player);
             refreshTaskScoreboard(player, false);
@@ -12113,19 +12114,38 @@ public final class GuildService {
         }
     }
 
-    private void ensureAssignments(Player player, GuildDefinition guild, boolean notifyExpired) {
+    /**
+     * Gives a member the Assignment set that is due. When their guild has nothing to draw at their
+     * Guild Level, nothing is stored and the player is told nothing: a set that has run out stays
+     * until something can be drawn, and the operator reads why in the server log.
+     *
+     * @return false when a set is due and none can be drawn, so that the player has no current one
+     */
+    private boolean ensureAssignments(Player player, GuildDefinition guild, boolean notifyExpired) {
         UUID playerUuid = player.getUniqueId();
         List<ActiveAssignment> assignments = assignmentCache.getOrDefault(playerUuid, List.of());
-        Instant now = now();
-        boolean needsNew = assignments.isEmpty() || assignments.stream().allMatch(assignment -> assignment.expired(now));
-        boolean expired = !assignments.isEmpty() && assignments.stream().anyMatch(assignment -> assignment.expired(now));
-        if (needsNew) {
-            PlayerGuildState state = stateCache.get(playerUuid);
-            issueAssignments(playerUuid, issued -> sendAssignmentNotice(
-                    player,
-                    expired && notifyExpired ? "assignment-expired" : "assignment-issued",
-                    issued
-            ));
+        if (!GuildRules.needsNewAssignments(assignments, now())) {
+            return true;
+        }
+        PlayerGuildState state = stateCache.get(playerUuid);
+        Optional<NoOpenAssignment> nothing = state == null ? Optional.empty() : NoOpenAssignment.at(guild, state.level());
+        if (nothing.isPresent()) {
+            logNoOpenAssignment(nothing.get());
+            return false;
+        }
+        boolean expired = !assignments.isEmpty();
+        issueAssignments(playerUuid, issued -> sendAssignmentNotice(
+                player,
+                expired && notifyExpired ? "assignment-expired" : "assignment-issued",
+                issued
+        ));
+        return true;
+    }
+
+    /** Tells the operator that members of a guild get no Assignments, once until the configuration is loaded again. */
+    private void logNoOpenAssignment(NoOpenAssignment nothing) {
+        if (loggedNoOpenAssignments.add(nothing) && plugin != null) {
+            plugin.getLogger().warning(nothing.warning());
         }
     }
 
@@ -12168,7 +12188,7 @@ public final class GuildService {
     private boolean hasActiveAssignments(List<ActiveAssignment> assignments) {
         Instant now = now();
         return assignments.stream()
-                .anyMatch(assignment -> !assignment.turnedIn() && !assignment.expired(now));
+                .anyMatch(assignment -> AssignmentStatus.of(assignment, now).active());
     }
 
     private void applyTaskScoreboardPreference(Player player, boolean enabled) {
@@ -12367,7 +12387,8 @@ public final class GuildService {
         Instant now = now();
         player.sendMessage(Component.text("Guild assignments:", NamedTextColor.GOLD));
         for (ActiveAssignment assignment : assignments) {
-            String status = assignment.turnedIn() ? "turned in" : assignment.expired(now) ? "expired" : assignment.progress() + "/" + assignment.goal();
+            AssignmentStatus state = AssignmentStatus.of(assignment, now);
+            String status = state.active() ? assignment.progress() + "/" + assignment.goal() : state.label();
             String time = assignment.expired(now) ? "expired" : TimeFormatter.concise(Duration.between(now, assignment.expiresAt()));
             player.sendMessage(Component.text("- " + assignment.description() + " [" + status + "] " + time, NamedTextColor.WHITE));
         }
@@ -12377,7 +12398,7 @@ public final class GuildService {
         if (!assignmentRefreshInProgress.add(playerUuid)) {
             return;
         }
-        beginAssignmentSetMutation(playerUuid, true, result -> {
+        beginAssignmentSetMutation(playerUuid, AssignmentSetChange.REPLACE, result -> {
             assignmentRefreshInProgress.remove(playerUuid);
             if (!result.success()) {
                 if (plugin != null) {
@@ -12461,52 +12482,13 @@ public final class GuildService {
             ));
             return;
         }
-        boolean freshJoinRequired = freshJoinHydrationRequirement.freshJoinRequired(playerUuid);
-        if (paidMembershipQuarantined.contains(playerUuid)) {
-            player.sendMessage(Component.text(
-                    "Guild payment recovery is paused to protect your items. Please contact an administrator.",
-                    NamedTextColor.RED
-            ));
-            failure.accept(TrustedResult.fail(
-                    "recovery_required", "Paid membership recovery requires operator review."));
+        PlayerRecovery paused = pausedRecovery(playerUuid);
+        if (paused != null) {
+            player.sendMessage(Component.text(paused.pausedNotice(), NamedTextColor.RED));
+            failure.accept(TrustedResult.fail("recovery_required", paused.reviewReason()));
             return;
         }
-        if (assignmentTurnInQuarantined.contains(playerUuid)) {
-            player.sendMessage(Component.text(
-                    "Assignment delivery recovery is paused to protect your items. Please contact an administrator.",
-                    NamedTextColor.RED
-            ));
-            failure.accept(TrustedResult.fail(
-                    "recovery_required", "Assignment recovery requires operator review."));
-            return;
-        }
-        if (atomicBenefitQuarantined.contains(playerUuid)) {
-            player.sendMessage(Component.text(
-                    "A Kit, Boost, or Shop recovery is paused to protect your items. Please contact an administrator.",
-                    NamedTextColor.RED
-            ));
-            failure.accept(TrustedResult.fail(
-                    "recovery_required", "Atomic benefit recovery requires operator review."));
-            return;
-        }
-        if (kitPackageUnpackQuarantined.contains(playerUuid)) {
-            player.sendMessage(Component.text(
-                    "Kit-package recovery is paused to protect your items. Please contact an administrator.",
-                    NamedTextColor.RED
-            ));
-            failure.accept(TrustedResult.fail(
-                    "recovery_required", "Kit-package recovery requires operator review."));
-            return;
-        }
-        PlayerGuildState state = stateCache.get(playerUuid);
-        List<ActiveAssignment> assignments = assignmentCache.get(playerUuid);
-        Map<String, Instant> kitCooldowns = kitCooldownCache.get(playerUuid);
-        AssignmentStreak assignmentStreak = assignmentStreakCache.get(playerUuid);
-        if (!freshJoinRequired
-                && state != null
-                && assignments != null
-                && kitCooldowns != null
-                && assignmentStreak != null) {
+        if (playerDataLoaded(playerUuid)) {
             if (membershipMutationGate.isActive(playerUuid) || hydrationGate.isActive(playerUuid)) {
                 player.sendMessage(Component.text(
                         "Another guild change is still being confirmed. Please wait a moment.",
@@ -12516,63 +12498,17 @@ public final class GuildService {
                         "mutation_in_progress", "Another guild change is still being confirmed."));
                 return;
             }
-            PaidMembershipMarker marker = paidMembershipMarker(player);
-            UUID provisionalOperation = provisionalPaidMembershipOperations.get(playerUuid);
-            if (marker.malformed()
-                    || marker.present() && !marker.operationId().equals(provisionalOperation)
-                    || !marker.present() && provisionalOperation != null) {
-                quarantinePaidMembership(player, "cached player state does not match paid-membership recovery", null);
-                failure.accept(TrustedResult.fail(
-                        "recovery_required", "Paid membership recovery requires operator review."));
-                return;
-            }
-            AssignmentTurnInMarker assignmentMarker = assignmentTurnInMarker(player);
-            Set<UUID> provisionalTurnIns = provisionalAssignmentTurnInOperations
-                    .getOrDefault(playerUuid, Set.of());
-            if (assignmentMarker.malformed()
-                    || !assignmentMarker.operationIds().equals(provisionalTurnIns)) {
-                quarantineAssignmentTurnIn(
-                        player,
-                        "cached player state does not match assignment turn-in recovery",
-                        null
-                );
-                failure.accept(TrustedResult.fail(
-                        "recovery_required", "Assignment recovery requires operator review."));
-                return;
-            }
-            AtomicBenefitMarker atomicMarker = atomicBenefitMarker(player);
-            long verifiedWatermark = verifiedAtomicBenefitWatermarks.getOrDefault(playerUuid, 0L);
-            if (atomicMarker.malformed()
-                    || atomicMarker.sequenceOrZero() != verifiedWatermark) {
-                quarantineAtomicBenefit(
-                        player,
-                        "cached player state does not match atomic benefit recovery",
-                        null
-                );
-                failure.accept(TrustedResult.fail(
-                        "recovery_required", "Atomic benefit recovery requires operator review."));
-                return;
-            }
-            KitPackageUnpackMarker packageMarker = kitPackageUnpackMarker(player);
-            UUID provisionalPackage = provisionalKitPackageUnpackOperations.get(playerUuid);
-            if (packageMarker.malformed()
-                    || packageMarker.present()
-                    && !packageMarker.operationId().equals(provisionalPackage)
-                    || !packageMarker.present() && provisionalPackage != null) {
-                quarantineKitPackageUnpack(
-                        player,
-                        "cached player state does not match Kit-package recovery",
-                        null
-                );
-                failure.accept(TrustedResult.fail(
-                        "recovery_required", "Kit-package recovery requires operator review."));
+            PlayerRecovery mismatch = markerMismatch(player);
+            if (mismatch != null) {
+                pauseMismatchedRecovery(player, mismatch);
+                failure.accept(TrustedResult.fail("recovery_required", mismatch.reviewReason()));
                 return;
             }
             action.accept(new PlayerData(
-                    state,
-                    assignments,
-                    kitCooldowns,
-                    assignmentStreak,
+                    stateCache.get(playerUuid),
+                    assignmentCache.get(playerUuid),
+                    kitCooldownCache.get(playerUuid),
+                    assignmentStreakCache.get(playerUuid),
                     taskScoreboardPreferenceCache.get(playerUuid),
                     guildPrefixPreferenceCache.get(playerUuid),
                     passivePerksPreferenceCache.get(playerUuid),
@@ -12583,6 +12519,103 @@ public final class GuildService {
         hydrationWaiters.computeIfAbsent(playerUuid, ignored -> new ArrayList<>())
                 .add(new PlayerDataWaiter(player, action, failure));
         warmPlayer(player);
+    }
+
+    /**
+     * How a player stands in the running plugin. It only looks: no message, no data load, no recovery
+     * and no new Assignment set starts because of it. Server thread.
+     *
+     * @param playerUuid any player, online or not
+     * @return an immutable snapshot
+     */
+    public PlayerStanding standing(UUID playerUuid) {
+        Player player = plugin == null ? null : Bukkit.getPlayer(playerUuid);
+        boolean online = player != null && player.isConnected();
+        boolean loaded = playerDataLoaded(playerUuid);
+        return new PlayerStanding(
+                playerUuid,
+                online,
+                loaded ? stateCache.get(playerUuid) : null,
+                loaded ? assignmentCache.get(playerUuid) : List.of(),
+                loaded ? assignmentStreakCache.get(playerUuid) : null,
+                loaded ? kitCooldownCache.get(playerUuid) : Map.of(),
+                pausedRecovery(playerUuid),
+                online && loaded ? markerMismatch(player) : null,
+                provisionalKitPackageUnpackOperations.containsKey(playerUuid),
+                hydrationGate.isActive(playerUuid) || pendingAssignmentProgressRecoveries.containsKey(playerUuid),
+                membershipMutationGate.isActive(playerUuid) || assignmentRefreshInProgress.contains(playerUuid),
+                taskScoreboardPreference(playerUuid)
+        );
+    }
+
+    /** Whether everything a guild action reads about the player is in memory and belongs to this login. */
+    private boolean playerDataLoaded(UUID playerUuid) {
+        return !freshJoinHydrationRequirement.freshJoinRequired(playerUuid)
+                && stateCache.get(playerUuid) != null
+                && assignmentCache.get(playerUuid) != null
+                && kitCooldownCache.get(playerUuid) != null
+                && assignmentStreakCache.get(playerUuid) != null;
+    }
+
+    /** The recovery that is paused for an administrator and stops the player's guild actions, or null. */
+    private PlayerRecovery pausedRecovery(UUID playerUuid) {
+        if (paidMembershipQuarantined.contains(playerUuid)) {
+            return PlayerRecovery.PAID_MEMBERSHIP;
+        }
+        if (assignmentTurnInQuarantined.contains(playerUuid)) {
+            return PlayerRecovery.ASSIGNMENT_DELIVERY;
+        }
+        if (atomicBenefitQuarantined.contains(playerUuid)) {
+            return PlayerRecovery.KIT_BOOST_OR_SHOP;
+        }
+        return kitPackageUnpackQuarantined.contains(playerUuid) ? PlayerRecovery.KIT_PACKAGE : null;
+    }
+
+    /**
+     * The first recovery whose marker on the player does not match what this session recorded, or null.
+     * Reads the player's persistent data and changes nothing; {@link #pauseMismatchedRecovery} acts on it.
+     */
+    private PlayerRecovery markerMismatch(Player player) {
+        UUID playerUuid = player.getUniqueId();
+        PaidMembershipMarker marker = paidMembershipMarker(player);
+        UUID provisionalOperation = provisionalPaidMembershipOperations.get(playerUuid);
+        if (marker.malformed()
+                || marker.present() && !marker.operationId().equals(provisionalOperation)
+                || !marker.present() && provisionalOperation != null) {
+            return PlayerRecovery.PAID_MEMBERSHIP;
+        }
+        AssignmentTurnInMarker assignmentMarker = assignmentTurnInMarker(player);
+        if (assignmentMarker.malformed()
+                || !assignmentMarker.operationIds().equals(
+                        provisionalAssignmentTurnInOperations.getOrDefault(playerUuid, Set.of()))) {
+            return PlayerRecovery.ASSIGNMENT_DELIVERY;
+        }
+        AtomicBenefitMarker atomicMarker = atomicBenefitMarker(player);
+        if (atomicMarker.malformed()
+                || atomicMarker.sequenceOrZero() != verifiedAtomicBenefitWatermarks.getOrDefault(playerUuid, 0L)) {
+            return PlayerRecovery.KIT_BOOST_OR_SHOP;
+        }
+        KitPackageUnpackMarker packageMarker = kitPackageUnpackMarker(player);
+        UUID provisionalPackage = provisionalKitPackageUnpackOperations.get(playerUuid);
+        if (packageMarker.malformed()
+                || packageMarker.present() && !packageMarker.operationId().equals(provisionalPackage)
+                || !packageMarker.present() && provisionalPackage != null) {
+            return PlayerRecovery.KIT_PACKAGE;
+        }
+        return null;
+    }
+
+    private void pauseMismatchedRecovery(Player player, PlayerRecovery recovery) {
+        switch (recovery) {
+            case PAID_MEMBERSHIP -> quarantinePaidMembership(
+                    player, "cached player state does not match paid-membership recovery", null);
+            case ASSIGNMENT_DELIVERY -> quarantineAssignmentTurnIn(
+                    player, "cached player state does not match assignment turn-in recovery", null);
+            case KIT_BOOST_OR_SHOP -> quarantineAtomicBenefit(
+                    player, "cached player state does not match atomic benefit recovery", null);
+            case KIT_PACKAGE -> quarantineKitPackageUnpack(
+                    player, "cached player state does not match Kit-package recovery", null);
+        }
     }
 
     private void loadPlayerData(UUID playerUuid, String playerName, Consumer<PlayerData> success, Runnable failure) {
@@ -12854,21 +12887,6 @@ public final class GuildService {
         return Instant.now(clock);
     }
 
-    private String roman(int level) {
-        return switch (level) {
-            case 1 -> "I";
-            case 2 -> "II";
-            case 3 -> "III";
-            case 4 -> "IV";
-            case 5 -> "V";
-            default -> String.valueOf(level);
-        };
-    }
-
-    private String guildRank(GuildDefinition guild, int level) {
-        return guild.memberTitle() + " " + roman(level);
-    }
-
     private record PlayerData(
             PlayerGuildState state,
             List<ActiveAssignment> assignments,
@@ -13048,6 +13066,14 @@ public final class GuildService {
         private static PaidMembershipReceiptMatch invalid() {
             return new PaidMembershipReceiptMatch(false, null);
         }
+    }
+
+    /** What is done to a player's Assignment set. */
+    private enum AssignmentSetChange {
+        /** A newly drawn set takes its place. With nothing to draw that is refused, and the old set stays. */
+        REPLACE,
+        /** It is deleted. */
+        CLEAR
     }
 
     private record ShopStock(Map<Material, Integer> materials, List<PotionStockEntry> potions) {

@@ -5,12 +5,14 @@ import ai.epic.guilds.domain.AssignmentBonusCalculator;
 import ai.epic.guilds.domain.AssignmentItemAmount;
 import ai.epic.guilds.domain.AssignmentStreak;
 import ai.epic.guilds.domain.GuildShopClearResult;
+import ai.epic.guilds.domain.GuildShopListings;
 import ai.epic.guilds.domain.GuildWorkPlacement;
 import ai.epic.guilds.domain.ItemAmount;
 import ai.epic.guilds.domain.LeaderRecord;
 import ai.epic.guilds.domain.LeaderReplacement;
 import ai.epic.guilds.domain.Leveling;
 import ai.epic.guilds.domain.PlayerGuildState;
+import ai.epic.guilds.domain.PlayerRecovery;
 import ai.epic.guilds.domain.PotionStockEntry;
 import ai.epic.guilds.domain.TaskDefinition;
 import ai.epic.guilds.domain.TaskType;
@@ -61,6 +63,9 @@ import org.bukkit.potion.PotionType;
  */
 public final class GuildRepository implements AutoCloseable {
     private static final String LEGACY_INVALID_ASSIGNMENT_ROW_FINGERPRINT = "0".repeat(64);
+    /** The SQL condition for an unsettled Guild Shop purchase, whose stock is reserved. */
+    private static final String ACTIVE_SHOP_RECEIPT = "kind IN ('SHOP_MATERIAL_PURCHASE', 'SHOP_POTION_PURCHASE') "
+            + "AND state IN ('PREPARED', 'APPLYING', 'APPLIED', 'RECOVERING') AND committed_at IS NULL";
     static final int PLAYER_STATE_OPERATION_RETENTION = 64;
     static final int ASSIGNMENT_PROGRESS_OPERATION_RETENTION = 256;
     static final int KIT_PACKAGE_UNPACK_TERMINAL_RETENTION = 8;
@@ -1067,6 +1072,30 @@ public final class GuildRepository implements AutoCloseable {
     }
 
     /**
+     * Every stored player with this name, ignoring case. A name can belong to several rows: Guilds
+     * stores the one a player last joined with, and a freed name can be taken by somebody else.
+     */
+    public List<PlayerGuildState> findPlayersNamed(String playerName) {
+        try (Connection connection = connection();
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT player_uuid, player_name, guild_id, guild_xp, level,
+                            joined_at, updated_at, last_switch_at
+                     FROM players WHERE player_name = ? COLLATE NOCASE ORDER BY player_uuid
+                     """)) {
+            statement.setString(1, playerName);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                List<PlayerGuildState> players = new ArrayList<>();
+                while (resultSet.next()) {
+                    players.add(playerState(resultSet));
+                }
+                return players;
+            }
+        } catch (SQLException ex) {
+            throw new StorageException("Could not find players by name", ex);
+        }
+    }
+
+    /**
      * Reports whether the HELGuilds database at {@code source} can be imported, without writing.
      * See {@link HelGuildsDatabaseImport} for what is checked.
      */
@@ -1090,7 +1119,6 @@ public final class GuildRepository implements AutoCloseable {
         }
     }
 
-    /** True once a HELGuilds import is recorded; legacy item markers are re-keyed from then on. */
     /**
      * The EpicAI-Core world replacements Guilds has handled, as the previous world ids of each world
      * key, recorded by {@link #clearWorldBoundData}. A key with none has had none handled.
@@ -1233,6 +1261,7 @@ public final class GuildRepository implements AutoCloseable {
         }
     }
 
+    /** True once a HELGuilds import is recorded; legacy item markers are re-keyed from then on. */
     public boolean helGuildsImportRecorded() {
         try (Connection connection = connection()) {
             return HelGuildsDatabaseImport.recorded(connection);
@@ -2538,6 +2567,21 @@ public final class GuildRepository implements AutoCloseable {
 
     public AssignmentTurnInReceipt unsettledAssignmentTurnInReceipt(UUID playerUuid) {
         return activeAssignmentTurnInReceipt(playerUuid);
+    }
+
+    /**
+     * Which open receipt reserves this player, so that {@link #mutatePlayerState} refuses every new
+     * change of the player's progress or Assignment set. Reads only.
+     *
+     * @return the first in the order the mutations check them, or empty when nothing is reserved
+     */
+    public Optional<PlayerRecovery> reservingRecovery(UUID playerUuid) {
+        Objects.requireNonNull(playerUuid, "playerUuid");
+        try (Connection connection = connection()) {
+            return reservingRecovery(connection, playerUuid);
+        } catch (SQLException ex) {
+            throw new StorageException("Could not read the player's open receipts", ex);
+        }
     }
 
     /** Returns the single receipt that still reserves assignment mutation state. */
@@ -3968,6 +4012,39 @@ public final class GuildRepository implements AutoCloseable {
             }
         } catch (SQLException ex) {
             throw new StorageException("Could not record boost use", ex);
+        }
+    }
+
+    /**
+     * Counts what the Guild Shops have in stock and looks for a purchase that keeps them from being
+     * cleared, by the same rule as {@link #mutateGuildShopStock} does. A row that was bought empty is
+     * no listing, as in {@link #guildStock}.
+     */
+    public GuildShopListings shopListings() {
+        try (Connection connection = connection();
+             Statement statement = connection.createStatement()) {
+            Map<String, Integer> byGuild = new LinkedHashMap<>();
+            try (ResultSet resultSet = statement.executeQuery("""
+                    SELECT guild_id, COUNT(*) AS listings
+                    FROM (
+                        SELECT guild_id FROM guild_stock WHERE amount > 0
+                        UNION ALL
+                        SELECT guild_id FROM guild_potion_stock WHERE amount > 0
+                    )
+                    GROUP BY guild_id
+                    """)) {
+                while (resultSet.next()) {
+                    byGuild.put(resultSet.getString("guild_id"), resultSet.getInt("listings"));
+                }
+            }
+            try (ResultSet resultSet = statement.executeQuery(
+                    "SELECT COALESCE(player_name, receipt.player_uuid) AS buyer FROM atomic_benefit_receipts AS receipt "
+                            + "LEFT JOIN players ON players.player_uuid = receipt.player_uuid "
+                            + "WHERE " + ACTIVE_SHOP_RECEIPT + " ORDER BY receipt.operation_id LIMIT 1")) {
+                return new GuildShopListings(byGuild, resultSet.next() ? resultSet.getString("buyer") : null);
+            }
+        } catch (SQLException ex) {
+            throw new StorageException("Could not count the Guild Shops' listings", ex);
         }
     }
 
@@ -6802,16 +6879,8 @@ public final class GuildRepository implements AutoCloseable {
     }
 
     private void requireNoActiveAtomicShopReceipt(Connection connection, String guildId) throws SQLException {
-        String sql = guildId == null
-                ? "SELECT operation_id FROM atomic_benefit_receipts "
-                        + "WHERE kind IN ('SHOP_MATERIAL_PURCHASE', 'SHOP_POTION_PURCHASE') "
-                        + "AND state IN ('PREPARED', 'APPLYING', 'APPLIED', 'RECOVERING') "
-                        + "AND committed_at IS NULL LIMIT 1"
-                : "SELECT operation_id FROM atomic_benefit_receipts "
-                        + "WHERE guild_id = ? "
-                        + "AND kind IN ('SHOP_MATERIAL_PURCHASE', 'SHOP_POTION_PURCHASE') "
-                        + "AND state IN ('PREPARED', 'APPLYING', 'APPLIED', 'RECOVERING') "
-                        + "AND committed_at IS NULL LIMIT 1";
+        String sql = "SELECT operation_id FROM atomic_benefit_receipts WHERE "
+                + (guildId == null ? "" : "guild_id = ? AND ") + ACTIVE_SHOP_RECEIPT + " LIMIT 1";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             if (guildId != null) {
                 statement.setString(1, guildId);
@@ -7834,10 +7903,22 @@ public final class GuildRepository implements AutoCloseable {
     }
 
     private boolean playerHasActiveMutationReceipt(Connection connection, UUID playerUuid) throws SQLException {
-        return activePaidMembershipReceipt(connection, playerUuid) != null
-                || unsettledAssignmentTurnInReceipt(connection, playerUuid) != null
-                || activeAtomicBenefitReceipt(connection, playerUuid) != null
-                || activeKitPackageUnpackReceipt(connection, playerUuid) != null;
+        return reservingRecovery(connection, playerUuid).isPresent();
+    }
+
+    private Optional<PlayerRecovery> reservingRecovery(Connection connection, UUID playerUuid) throws SQLException {
+        if (activePaidMembershipReceipt(connection, playerUuid) != null) {
+            return Optional.of(PlayerRecovery.PAID_MEMBERSHIP);
+        }
+        if (unsettledAssignmentTurnInReceipt(connection, playerUuid) != null) {
+            return Optional.of(PlayerRecovery.ASSIGNMENT_DELIVERY);
+        }
+        if (activeAtomicBenefitReceipt(connection, playerUuid) != null) {
+            return Optional.of(PlayerRecovery.KIT_BOOST_OR_SHOP);
+        }
+        return activeKitPackageUnpackReceipt(connection, playerUuid) != null
+                ? Optional.of(PlayerRecovery.KIT_PACKAGE)
+                : Optional.empty();
     }
 
     /**

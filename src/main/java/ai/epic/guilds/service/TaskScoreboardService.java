@@ -1,6 +1,7 @@
 package ai.epic.guilds.service;
 
 import ai.epic.guilds.domain.ActiveAssignment;
+import ai.epic.guilds.domain.AssignmentStatus;
 import ai.epic.guilds.domain.GuildCatalog;
 import ai.epic.guilds.domain.GuildDefinition;
 import ai.epic.guilds.domain.PlayerGuildState;
@@ -28,6 +29,12 @@ import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.scoreboard.ScoreboardManager;
 import org.bukkit.scheduler.BukkitTask;
 
+/**
+ * The Assignment Sidebar: a scoreboard per player that lists the player's rank and the Assignments
+ * still to be turned in. {@link GuildService} decides who sees it and with what data; this class
+ * draws it, repeats {@link GuildService#refreshTaskScoreboards} on the configured interval, and
+ * gives back the scoreboard a player had before when the sidebar goes away. Server thread only.
+ */
 public final class TaskScoreboardService {
     private static final String OBJECTIVE_NAME = "guild_tasks";
     private static final int MAX_LINES = 15;
@@ -154,7 +161,7 @@ public final class TaskScoreboardService {
     private List<Component> lines(GuildDefinition guild, PlayerGuildState state, List<ActiveAssignment> assignments) {
         Instant now = Instant.now(clock);
         List<Component> lines = new ArrayList<>();
-        lines.add(text(guild.memberTitle() + " " + roman(state.level()), NamedTextColor.GOLD));
+        lines.add(text(GuildLevelText.guildRank(guild, state.level()), NamedTextColor.GOLD));
 
         List<ActiveAssignment> visible = assignments.stream()
                 .filter(assignment -> !assignment.turnedIn())
@@ -176,12 +183,13 @@ public final class TaskScoreboardService {
     }
 
     private Component statusLine(ActiveAssignment assignment, Instant now) {
-        if (assignment.expired(now)) {
-            return text("expired", NamedTextColor.RED);
+        AssignmentStatus status = AssignmentStatus.of(assignment, now);
+        if (status == AssignmentStatus.EXPIRED) {
+            return text(status.label(), NamedTextColor.RED);
         }
         Duration remaining = Duration.between(now, assignment.expiresAt());
-        if (assignment.complete()) {
-            return text("ready - " + TimeFormatter.concise(remaining), NamedTextColor.GREEN);
+        if (status == AssignmentStatus.READY) {
+            return text(status.label() + " - " + TimeFormatter.concise(remaining), NamedTextColor.GREEN);
         }
         int left = Math.max(0, assignment.goal() - assignment.progress());
         return text(left + " left - " + TimeFormatter.concise(remaining), NamedTextColor.GRAY);
@@ -200,17 +208,6 @@ public final class TaskScoreboardService {
 
     private String entry(int index) {
         return "guild_task_line_" + index;
-    }
-
-    private String roman(int level) {
-        return switch (level) {
-            case 1 -> "I";
-            case 2 -> "II";
-            case 3 -> "III";
-            case 4 -> "IV";
-            case 5 -> "V";
-            default -> String.valueOf(level);
-        };
     }
 
     private Scoreboard mainScoreboard() {

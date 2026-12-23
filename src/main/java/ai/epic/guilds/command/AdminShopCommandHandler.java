@@ -2,6 +2,7 @@ package ai.epic.guilds.command;
 
 import ai.epic.guilds.config.MessageService;
 import ai.epic.guilds.service.GuildService;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -20,7 +21,10 @@ import org.bukkit.entity.Player;
  * where an integration check reads them.
  */
 public final class AdminShopCommandHandler {
-    private static final String USAGE = "/epicaiguilds shop clear|offers <guild>|work <guild>";
+    private static final String CLEAR = "/epicaiguilds shop clear - empties the Guild Shop of every guild";
+    private static final String OFFERS = "/epicaiguilds shop offers <guild>";
+    private static final String WORK = "/epicaiguilds shop work <guild>";
+    static final List<String> FORMS = List.of(CLEAR, OFFERS, WORK);
 
     private AdminShopCommandHandler() {
     }
@@ -28,11 +32,14 @@ public final class AdminShopCommandHandler {
     public static void handle(GuildService guildService, MessageService messages, Logger logger, CommandSender sender,
             String[] args) {
         if (args.length < 2) {
-            sender.sendMessage(USAGE);
+            FORMS.forEach(sender::sendMessage);
             return;
         }
         switch (args[1].toLowerCase(Locale.ROOT)) {
             case "clear" -> {
+                if (AdminCommandHandlers.refusesExtraWords(sender, args, CLEAR)) {
+                    return;
+                }
                 guildService.adminClearAllShopStock(result -> {
                     if (!result.success()) {
                         sender.sendMessage("Guild Shop clear failed: " + result.message());
@@ -47,7 +54,10 @@ public final class AdminShopCommandHandler {
             }
             case "offers" -> {
                 if (args.length < 3) {
-                    sender.sendMessage(USAGE);
+                    sender.sendMessage(OFFERS);
+                    return;
+                }
+                if (AdminCommandHandlers.refusesExtraWords(sender, args, OFFERS)) {
                     return;
                 }
                 String guildId = args[2].toLowerCase(Locale.ROOT);
@@ -66,7 +76,10 @@ public final class AdminShopCommandHandler {
             }
             case "work" -> {
                 if (args.length < 3) {
-                    sender.sendMessage(USAGE);
+                    sender.sendMessage(WORK);
+                    return;
+                }
+                if (AdminCommandHandlers.refusesExtraWords(sender, args, WORK)) {
                     return;
                 }
                 String guildId = args[2].toLowerCase(Locale.ROOT);
@@ -76,7 +89,7 @@ public final class AdminShopCommandHandler {
                     out.accept("WORK-END " + guildId + " " + lines.size());
                 }, () -> out.accept("WORK-FAILED " + guildId + " unknown_guild"));
             }
-            default -> sender.sendMessage(USAGE);
+            default -> FORMS.forEach(sender::sendMessage);
         }
     }
 
@@ -84,10 +97,10 @@ public final class AdminShopCommandHandler {
         return sender instanceof Player ? sender::sendMessage : logger::info;
     }
 
-    public static java.util.List<String> tabComplete(String[] args) {
+    public static List<String> tabComplete(String[] args) {
         if (args.length == 2) {
-            return AdminCommandHandlers.filter(java.util.List.of("clear", "offers", "work"), args[1]);
+            return AdminCommandHandlers.filter(List.of("clear", "offers", "work"), args[1]);
         }
-        return java.util.List.of();
+        return List.of();
     }
 }

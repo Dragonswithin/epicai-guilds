@@ -30,6 +30,12 @@ interface LeaderRuntimePlatform {
     /** The record's live Core binding by owner key, if Core registers one. */
     Optional<Binding> binding(LeaderRecord record);
 
+    /**
+     * Whether Core knows the record's actor and whether it has a body right now. It only looks: it
+     * changes nothing, loads no chunk and creates no body.
+     */
+    LeaderStanding.Presence presence(LeaderRecord record);
+
     /** Removes the record's actor from Core; succeeds when Core no longer registers it. */
     Operation remove(LeaderRecord record);
 

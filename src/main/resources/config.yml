@@ -12,7 +12,17 @@
 
 # Bump this when the bundled default config changes. Older generated configs
 # are backed up and replaced with this version on plugin startup.
-config-version: 33
+config-version: 34
+
+# What an AI assistant on this computer may do with this plugin. It connects through this plugin's
+# jar (README, "Connect an assistant") and a private file, ai-tools.sock in this folder. Only the
+# system account that runs the server can use that file, and it opens no network port.
+# Read when the server starts; /epicaiguilds reload does not apply it.
+#   off   nothing; the file does not exist (default)
+#   read  look at the plugin's state
+#   full  also change it, by the same rules as the commands; each change is planned first and logged
+ai-tools:
+  access: "off"
 
 # Global timing and interaction rules used by every guild.
 settings:
@@ -207,6 +217,9 @@ level-thresholds:
 #   SWIM_DISTANCE are currently unfiltered task counters.
 # - ENCHANT_ITEM uses materials: [...] and enchantments: [...]
 # - BREW_POTION and CONSUME_ITEM can use potion item materials plus potions: [...]
+# - min-level is the Guild Level from which an assignment can be drawn, 1 by default.
+#   Keep at least one at 1 in every guild. While a guild has none for a member's
+#   Guild Level, that member gets no new set, and the server log says so once.
 # - Delivery/restock assignments are generated at load time from shop.trades,
 #   and the Alchemist's potion-effect restock assignments from
 #   shop.potion-effects, each sized by the item's own worth in EpicAI-Core's

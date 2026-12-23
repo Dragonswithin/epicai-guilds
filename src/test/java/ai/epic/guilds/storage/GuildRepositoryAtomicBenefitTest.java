@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import ai.epic.guilds.domain.AssignmentItemAmount;
+import ai.epic.guilds.domain.GuildShopListings;
 import ai.epic.guilds.domain.ItemAmount;
 import ai.epic.guilds.domain.PotionStockEntry;
 import java.io.File;
@@ -24,6 +25,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+/**
+ * Covers the receipts of Kit claims, Boost uses and Guild Shop purchases in a real {@code guilds.db}:
+ * what each step from preparing to settling stores and reserves, that a repeated, failed or
+ * interrupted step leaves one result, also after the database was opened again, and what an unsettled
+ * receipt holds back, such as another change of the player or clearing the Guild Shops.
+ * {@link GuildRepositoryAtomicBenefitFaultMatrixTest} fails every checkpoint in turn.
+ */
 class GuildRepositoryAtomicBenefitTest {
     private static final Instant NOW = Instant.parse("2026-07-13T20:00:00Z");
     private static final LocalDate TODAY = LocalDate.parse("2026-07-13");
@@ -306,6 +314,36 @@ class GuildRepositoryAtomicBenefitTest {
                 UUID.randomUUID(), playerId, "miner", Material.POTION, PotionType.HEALING, 1, 2,
                 Material.EMERALD, 2, SHOP_PAYLOAD, NOW.plusSeconds(6));
         assertThat(outOfStock.outcome()).isEqualTo(AtomicBenefitReceiptPrepareResult.Outcome.OUT_OF_STOCK);
+    }
+
+    @Test
+    void shopListingsCountWhatIsInStockAndNameTheBuyerOfAnUnsettledPurchase() {
+        assertThat(repository.shopListings()).isEqualTo(new GuildShopListings(Map.of(), null));
+        repository.addGuildStock("miner", List.of(
+                new ItemAmount(Material.DIAMOND, 1), new ItemAmount(Material.COBBLESTONE, 640)), NOW);
+        repository.addGuildPotionStock(
+                "miner", List.of(new PotionStockEntry(Material.POTION, PotionType.HEALING, 4)), NOW);
+        repository.addGuildPotionStock(
+                "alchemist", List.of(new PotionStockEntry(Material.POTION, PotionType.HEALING, 4)), NOW);
+        assertThat(repository.shopListings()).isEqualTo(new GuildShopListings(Map.of("miner", 3, "alchemist", 1), null));
+
+        UUID purchase = UUID.randomUUID();
+        repository.prepareShopMaterialPurchaseReceipt(purchase, member("miner", 1), "miner", Material.DIAMOND, 1, 1,
+                Material.EMERALD, 3, SHOP_PAYLOAD, NOW);
+        GuildShopListings reserved = repository.shopListings();
+        assertThat(reserved).as("the last diamond is reserved").isEqualTo(
+                new GuildShopListings(Map.of("miner", 2, "alchemist", 1), "Sam"));
+        assertThat(reserved.clearRefusal()).startsWith("A Guild Shop purchase of Sam is not settled");
+        assertThatThrownBy(repository::clearAllGuildShopStock).isInstanceOf(IllegalStateException.class);
+
+        repository.markAtomicBenefitReceiptApplying(purchase, NOW.plusSeconds(1));
+        repository.markAtomicBenefitReceiptApplied(purchase, NOW.plusSeconds(2));
+        assertThat(repository.shopListings().clearRefusal()).isNotNull();
+        repository.commitAtomicBenefitReceipt(purchase, NOW.plusSeconds(3));
+        assertThat(repository.shopListings().clearRefusal()).isNull();
+        assertThat(repository.shopListings().total()).isEqualTo(3);
+        repository.clearAllGuildShopStock();
+        assertThat(repository.shopListings().byGuild()).isEmpty();
     }
 
     @Test

@@ -62,6 +62,27 @@ public record GuildDefinition(
         return Optional.ofNullable(kits.get(kitId.toLowerCase()));
     }
 
+    /** Every Kit in the order players see them: by the Guild Level that unlocks it, then by ID. */
+    public List<KitDefinition> kitsByLevel() {
+        return kits.values().stream()
+                .sorted(Comparator.comparingInt(KitDefinition::requiredLevel).thenComparing(KitDefinition::id))
+                .toList();
+    }
+
+    /**
+     * What one Guild Level itself adds, without what lower levels already gave.
+     *
+     * @param level the Guild Level
+     * @param type {@link BuffType#POTION} for Boosts, {@link BuffType#EVENT} for Passive Perks
+     * @return its entries by key
+     */
+    public List<BuffDefinition> buffsAtLevel(int level, BuffType type) {
+        return buffs.stream()
+                .filter(buff -> buff.type() == type && buff.level() == level)
+                .sorted(Comparator.comparing(BuffDefinition::key))
+                .toList();
+    }
+
     public int maxLevel() {
         return levelThresholds.keySet().stream().max(Comparator.naturalOrder()).orElse(1);
     }

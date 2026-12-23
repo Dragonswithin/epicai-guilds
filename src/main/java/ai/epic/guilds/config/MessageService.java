@@ -1,31 +1,35 @@
 package ai.epic.guilds.config;
 
-import java.io.File;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
 import java.util.Objects;
 import java.util.Map;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
+import net.kyori.adventure.text.minimessage.ParsingException;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
 
-/** Renders administrator-customized messages, falling back to bundled additions without rewriting the installed file. */
+/**
+ * Renders the messages of {@code messages.yml}. A message that the server's file does not have comes
+ * from the bundled one, which {@link SettingsFiles} puts behind it, and the file is not rewritten.
+ */
 public final class MessageService {
     private final MiniMessage miniMessage = MiniMessage.miniMessage();
     private YamlConfiguration messages;
     private Component prefix = Component.empty();
 
-    public void load(File file) {
-        messages = YamlConfiguration.loadConfiguration(file);
-        try (var reader = new InputStreamReader(Objects.requireNonNull(
-                MessageService.class.getResourceAsStream("/messages.yml")), StandardCharsets.UTF_8)) {
-            messages.setDefaults(YamlConfiguration.loadConfiguration(reader));
-        } catch (IOException ex) {
-            throw new IllegalStateException("Could not read bundled Guilds messages", ex);
+    /**
+     * Takes other messages from here on.
+     *
+     * @param messages what {@link SettingsFiles} read
+     * @throws ConfigLoadException when the prefix is not valid MiniMessage; the messages stay as they were
+     */
+    public void load(YamlConfiguration messages) {
+        try {
+            prefix = miniMessage.deserialize(messages.getString("prefix", ""));
+        } catch (ParsingException ex) {
+            throw new ConfigLoadException("messages.yml has a prefix that is not valid MiniMessage: " + ex.getMessage(), ex);
         }
-        prefix = miniMessage.deserialize(messages.getString("prefix", ""));
+        this.messages = messages;
     }
 
     public void send(CommandSender sender, String key) {

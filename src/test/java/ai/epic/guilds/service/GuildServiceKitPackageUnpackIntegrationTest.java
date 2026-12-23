@@ -27,38 +27,25 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
-import java.util.function.Function;
 import java.util.logging.Logger;
-import io.papermc.paper.registry.RegistryAccess;
-import io.papermc.paper.registry.RegistryKey;
 import org.bukkit.Bukkit;
-import org.bukkit.Color;
-import org.bukkit.Keyed;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
-import org.bukkit.Registry;
 import org.bukkit.Server;
-import org.bukkit.Sound;
 import org.bukkit.World;
-import org.bukkit.attribute.Attribute;
-import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
-import org.bukkit.potion.PotionEffect;
-import org.bukkit.potion.PotionEffectType;
-import org.bukkit.potion.PotionEffectTypeCategory;
 import org.bukkit.scheduler.BukkitScheduler;
 import org.bukkit.scheduler.BukkitTask;
 import org.junit.jupiter.api.AfterEach;
@@ -102,7 +89,6 @@ class GuildServiceKitPackageUnpackIntegrationTest {
 
     @BeforeEach
     void setUp() throws Exception {
-        installRegistryAccess();
         installTestCodec();
         installBukkitServer();
         repository = new GuildRepository();
@@ -1081,20 +1067,6 @@ class GuildServiceKitPackageUnpackIntegrationTest {
         unsafe.putObjectVolatile(paperCodecBase, paperCodecOffset, new MemoryCodec());
     }
 
-    private void installRegistryAccess() throws Exception {
-        Class<?> holder = Class.forName(
-                "io.papermc.paper.registry.RegistryAccessHolder");
-        Field instance = holder.getDeclaredField("INSTANCE");
-        Field unsafeField = Unsafe.class.getDeclaredField("theUnsafe");
-        unsafeField.setAccessible(true);
-        Unsafe registryUnsafe = (Unsafe) unsafeField.get(null);
-        registryUnsafe.putObjectVolatile(
-                registryUnsafe.staticFieldBase(instance),
-                registryUnsafe.staticFieldOffset(instance),
-                Optional.of(new TestRegistryAccess())
-        );
-    }
-
     private static ItemStack[] originalInventory() {
         return new ItemStack[] {
                 stack(Material.BUNDLE, 1),
@@ -1384,210 +1356,6 @@ class GuildServiceKitPackageUnpackIntegrationTest {
                 throw new IllegalArgumentException("unknown test inventory snapshot");
             }
             return copyContents(snapshot);
-        }
-    }
-
-    /** Keeps Paper's server-free legacy registry constants usable in this fixture. */
-    private static final class TestRegistryAccess implements RegistryAccess {
-        private final Map<NamespacedKey, PotionEffectType> effects =
-                new ConcurrentHashMap<>();
-        private final Map<NamespacedKey, Sound> sounds = new ConcurrentHashMap<>();
-        private Registry<?> effectRegistry;
-        private Registry<?> soundRegistry;
-        private Registry<?> emptyRegistry;
-
-        @Override
-        public <T extends Keyed> Registry<T> getRegistry(Class<T> type) {
-            if (type == PotionEffectType.class) {
-                return effectRegistry();
-            }
-            if (type == Sound.class) {
-                return soundRegistry();
-            }
-            return emptyRegistry();
-        }
-
-        @Override
-        public <T extends Keyed> Registry<T> getRegistry(RegistryKey<T> key) {
-            if (key.equals(RegistryKey.MOB_EFFECT)) {
-                return effectRegistry();
-            }
-            if (key.equals(RegistryKey.SOUND_EVENT)) {
-                return soundRegistry();
-            }
-            return emptyRegistry();
-        }
-
-        @SuppressWarnings("unchecked")
-        private synchronized <T extends Keyed> Registry<T> effectRegistry() {
-            if (effectRegistry == null) {
-                effectRegistry = registry(
-                        effects,
-                        this::effect,
-                        "KitPackagePotionRegistry"
-                );
-            }
-            return (Registry<T>) effectRegistry;
-        }
-
-        private PotionEffectType effect(NamespacedKey key) {
-            PotionEffectType existing = effects.get(key);
-            if (existing != null) {
-                return existing;
-            }
-            PotionEffectType created = new TestPotionEffectType(key);
-            PotionEffectType raced = effects.putIfAbsent(key, created);
-            return raced == null ? created : raced;
-        }
-
-        @SuppressWarnings("unchecked")
-        private synchronized <T extends Keyed> Registry<T> soundRegistry() {
-            if (soundRegistry == null) {
-                soundRegistry = registry(
-                        sounds,
-                        key -> sounds.computeIfAbsent(key, TestRegistryAccess::sound),
-                        "KitPackageSoundRegistry"
-                );
-            }
-            return (Registry<T>) soundRegistry;
-        }
-
-        @SuppressWarnings("unchecked")
-        private synchronized <T extends Keyed> Registry<T> emptyRegistry() {
-            if (emptyRegistry == null) {
-                emptyRegistry = registry(
-                        Map.of(),
-                        ignored -> null,
-                        "KitPackageEmptyRegistry"
-                );
-            }
-            return (Registry<T>) emptyRegistry;
-        }
-
-        private Registry<?> registry(
-                Map<NamespacedKey, ? extends Keyed> values,
-                Function<NamespacedKey, ? extends Keyed> resolver,
-                String name
-        ) {
-            return (Registry<?>) Proxy.newProxyInstance(
-                    Registry.class.getClassLoader(),
-                    new Class<?>[] {Registry.class},
-                    (proxy, method, arguments) -> switch (method.getName()) {
-                        case "get", "getOrThrow", "match" -> resolver.apply(
-                                registryKey(arguments == null ? null : arguments[0]));
-                        case "getKey" -> ((Keyed) arguments[0]).getKey();
-                        case "iterator" -> values.values().iterator();
-                        case "stream" -> values.values().stream();
-                        case "keyStream" -> values.keySet().stream();
-                        case "size" -> values.size();
-                        case "hasTag" -> false;
-                        case "getTags" -> List.of();
-                        case "equals" -> proxy == arguments[0];
-                        case "hashCode" -> System.identityHashCode(proxy);
-                        case "toString" -> name;
-                        default -> defaultValue(method.getReturnType());
-                    }
-            );
-        }
-
-        private static Sound sound(NamespacedKey key) {
-            return (Sound) Proxy.newProxyInstance(
-                    Sound.class.getClassLoader(),
-                    new Class<?>[] {Sound.class},
-                    (proxy, method, arguments) -> switch (method.getName()) {
-                        case "getKey", "key" -> key;
-                        case "name" -> key.getKey().toUpperCase(java.util.Locale.ROOT);
-                        case "ordinal" -> 0;
-                        case "compareTo" -> proxy == arguments[0] ? 0 : -1;
-                        case "equals" -> proxy == arguments[0];
-                        case "hashCode" -> key.hashCode();
-                        case "toString" -> key.asString();
-                        default -> defaultValue(method.getReturnType());
-                    }
-            );
-        }
-    }
-
-    private static NamespacedKey registryKey(Object value) {
-        if (value instanceof NamespacedKey key) {
-            return key;
-        }
-        return value == null ? null : NamespacedKey.fromString(value.toString());
-    }
-
-    private static final class TestPotionEffectType extends PotionEffectType {
-        private final NamespacedKey key;
-
-        private TestPotionEffectType(NamespacedKey key) {
-            this.key = key;
-        }
-
-        @Override
-        public NamespacedKey getKey() {
-            return key;
-        }
-
-        @Override
-        public PotionEffect createEffect(int duration, int amplifier) {
-            return new PotionEffect(this, duration, amplifier);
-        }
-
-        @Override
-        public boolean isInstant() {
-            return false;
-        }
-
-        @Override
-        public PotionEffectTypeCategory getCategory() {
-            return PotionEffectTypeCategory.BENEFICIAL;
-        }
-
-        @Override
-        public Color getColor() {
-            return Color.fromRGB(217, 192, 67);
-        }
-
-        @Override
-        public double getDurationModifier() {
-            return 1D;
-        }
-
-        @Override
-        public int getId() {
-            return 0;
-        }
-
-        @Override
-        public String getName() {
-            return key.getKey().toUpperCase(java.util.Locale.ROOT);
-        }
-
-        @Override
-        public String getTranslationKey() {
-            return "effect." + key.getNamespace() + "." + key.getKey();
-        }
-
-        @Override
-        public String translationKey() {
-            return getTranslationKey();
-        }
-
-        @Override
-        public Map<Attribute, AttributeModifier> getEffectAttributes() {
-            return Map.of();
-        }
-
-        @Override
-        public double getAttributeModifierAmount(
-                Attribute attribute,
-                int effectAmplifier
-        ) {
-            return 0D;
-        }
-
-        @Override
-        public Category getEffectCategory() {
-            return Category.BENEFICIAL;
         }
     }
 

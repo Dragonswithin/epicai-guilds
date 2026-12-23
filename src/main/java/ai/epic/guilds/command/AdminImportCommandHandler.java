@@ -22,7 +22,10 @@ public final class AdminImportCommandHandler {
     }
 
     public static void handle(HelGuildsImportService importService, CommandSender sender, String[] args) {
-        if (args.length < 2 || !"helguilds".equalsIgnoreCase(args[1]) || args.length > 3
+        if (AdminCommandHandlers.refusesExtraWords(sender, args, USAGE)) {
+            return;
+        }
+        if (args.length < 2 || !"helguilds".equalsIgnoreCase(args[1])
                 || (args.length == 3 && !"confirm".equalsIgnoreCase(args[2]))) {
             sender.sendMessage(USAGE);
             return;

@@ -16,10 +16,14 @@ import java.util.function.Consumer;
 
 /**
  * In-memory {@link LeaderRuntimePlatform} for leader tests: records every request Guilds would
- * send to EpicAI-Core and answers with configurable results, without Core or Paper.
+ * send to EpicAI-Core and answers with configurable results, without Core or Paper. A leader that
+ * was created has a body unless {@link #presences} says otherwise.
  */
 final class FakeLeaderRuntimePlatform implements LeaderRuntimePlatform {
     final Map<Long, Binding> bindings = new HashMap<>();
+    final Map<Long, LeaderStanding.Presence> presences = new HashMap<>();
+    /** Leaders whose body stays, whatever {@link #removeResult} says about the others. */
+    final Map<Long, Operation> refusedRemovals = new HashMap<>();
     final List<Boolean> holdChanges = new ArrayList<>();
     final List<UUID> facedPlayers = new ArrayList<>();
     final List<WorldPosition> walkTargets = new ArrayList<>();
@@ -53,12 +57,19 @@ final class FakeLeaderRuntimePlatform implements LeaderRuntimePlatform {
     }
 
     @Override
+    public LeaderStanding.Presence presence(LeaderRecord record) {
+        return presences.getOrDefault(record.id(), bindings.containsKey(record.id())
+                ? LeaderStanding.Presence.PRESENT : LeaderStanding.Presence.NOT_REGISTERED);
+    }
+
+    @Override
     public Operation remove(LeaderRecord record) {
         removeCalls++;
-        if (removeResult.success()) {
+        Operation result = refusedRemovals.getOrDefault(record.id(), removeResult);
+        if (result.success()) {
             bindings.remove(record.id());
         }
-        return removeResult;
+        return result;
     }
 
     @Override

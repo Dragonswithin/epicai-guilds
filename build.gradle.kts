@@ -5,7 +5,9 @@
  * EPIC_AI_CORE_API_JAR environment variable), the exact epicai-core-api jar Core's apiJar task
  * built; scripts/run_gradle_serial.sh supplies both, so the plugin pins no Paper build of its own.
  * Output: build/libs/epicai-guilds-<version>.jar, a shadow jar that bundles SQLite, HikariCP and
- * the SLF4J binding and never bundles a Core class.
+ * the SLF4J binding and never bundles a Core class. That jar is also a program: its main class,
+ * ai.epic.guilds.tools.ToolMcp, connects an AI assistant to the running plugin (README.md, "Connect
+ * an assistant"). It uses the JDK alone, because Paper and Core are not there then.
  *
  * verifyEpicAiCoreApiBoundary runs with `check` and `assemble`: sources may name no ai.epic.core
  * package but ai.epic.core.api, the API jar must hold only API classes, and the plugin jar must
@@ -97,6 +99,8 @@ tasks {
         from("LICENSE") { into("META-INF/epicai-guilds") }
         archiveClassifier.set("")
         mergeServiceFiles()
+        // Not manifest.attributes: shadow's manifest writes through to the thin jar's.
+        mainClass.set("ai.epic.guilds.tools.ToolMcp")
     }
 
     build {

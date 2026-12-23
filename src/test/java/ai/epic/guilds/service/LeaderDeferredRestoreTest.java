@@ -26,7 +26,7 @@ class LeaderDeferredRestoreTest {
     private final LeaderRoamingController roaming = new LeaderRoamingController(platform, new SplittableRandom(8));
     private final WorldPosition anchor = new WorldPosition(UUID.randomUUID(), "minecraft:overworld", 0, 64, 0, 0, 0);
     private final LeaderRestoreCoordinator restores = new LeaderRestoreCoordinator(Logger.getAnonymousLogger(), roaming,
-            ignored -> Optional.of(anchor), platform, bindings, new LeaderGuiTracker());
+            ignored -> Optional.of(anchor), platform, bindings, new LeaderGuiTracker(), new LeaderRoster());
     private final GuildCatalog catalog = new GuildConfigLoader().load(YamlConfiguration.loadConfiguration(
             new File("src/main/resources/config.yml")), TestEconomy.seed());
     private final List<LeaderRecord> records = new ArrayList<>();

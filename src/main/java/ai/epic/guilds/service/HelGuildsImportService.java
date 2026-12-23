@@ -20,7 +20,8 @@ import org.bukkit.plugin.java.JavaPlugin;
  * and reported through {@code failure}, which can run on the storage thread after shutdown. Nothing
  * imports on enable: only the admin command calls
  * this. A successful import activates {@link LegacyItemMarkerRekeyer} at once, so HELGuilds items
- * are converted as they turn up. After an import the server must restart so legacy guild ids are
+ * are converted as they turn up, and has the leaders read again, so that {@link LeaderRoster} knows
+ * the imported ones. After an import the server must restart so legacy guild ids are
  * renamed, stored levels recalculated and imported leaders ensured in EpicAI-Core. The import
  * log includes the complete source roster so the operator can reconcile legacy bodies.
  */
@@ -29,6 +30,7 @@ public final class HelGuildsImportService {
     private final GuildStorageCoordinator storage;
     private final Clock clock;
     private final LegacyItemMarkerRekeyer itemRekeyer;
+    private final Runnable readLeadersAgain;
 
     public HelGuildsImportService(
             JavaPlugin plugin,
@@ -36,12 +38,14 @@ public final class HelGuildsImportService {
             AsyncGuildRepository asyncRepository,
             MainThreadHandoff mainThread,
             Clock clock,
-            LegacyItemMarkerRekeyer itemRekeyer
+            LegacyItemMarkerRekeyer itemRekeyer,
+            Runnable readLeadersAgain
     ) {
         this.plugin = plugin;
         this.storage = new GuildStorageCoordinator(plugin, repository, asyncRepository, mainThread);
         this.clock = clock;
         this.itemRekeyer = itemRekeyer;
+        this.readLeadersAgain = readLeadersAgain;
     }
 
     public Path sourcePath() {
@@ -73,6 +77,7 @@ public final class HelGuildsImportService {
                 report -> {
                     if (report.applied()) {
                         itemRekeyer.activate();
+                        readLeadersAgain.run();
                         logImport(report);
                     }
                     success.accept(report);

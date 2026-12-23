@@ -47,12 +47,14 @@ commands:
   guild:
     description: Opens the player guild menu plus admin fallback guild actions.
     usage: /guild
-  # Administrative command for reloads, leader spawning/removal, shop stock
-  # clearing and the read-only shop reads (/epicaiguilds shop offers <guild>:
+  # Administrative command for reloads, leader spawning/removal, clearing the
+  # shop stock of all guilds at once (/epicaiguilds shop clear, which takes no
+  # guild) and the read-only shop reads (/epicaiguilds shop offers <guild>:
   # each stocked item's visitor and member offer from EpicAI-Core's economy;
   # /epicaiguilds shop work <guild>: join costs and generated delivery
   # Assignments), progress edits, assignment management, and the one-time HELGuilds import
   # (/epicaiguilds import helguilds [confirm]; without confirm it only reports).
+  # A word too many is refused: nothing changes and the right form is shown.
   # Access is restricted to OP or epicaiguilds.admin.
   epicaiguilds:
     description: EpicAI Guilds admin command.
